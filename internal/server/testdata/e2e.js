@@ -94,10 +94,13 @@
   step('wrap breaks long lines', async () => {
     setEndpoint('/long');
     await send('200');
-    const sc = q('#respane .cv-scroll');
+    const sc = await until(() => {
+      const el = q('#respane .cv-scroll');
+      return el && el.textContent.includes('long-text') && el;
+    }, 'the long response to render');
     const wb = button('Wrap', q('#respane .cv-bar'));
     if (q('#respane .cv').classList.contains('wrap')) click(wb);
-    assert(sc.scrollWidth > sc.clientWidth + 10, 'long line should overflow without wrap');
+    await until(() => sc.scrollWidth > sc.clientWidth + 10, 'the unwrapped line to overflow');
     click(wb);
     await until(() => sc.scrollWidth <= sc.clientWidth + 1, 'wrapped lines to fit');
     click(wb);

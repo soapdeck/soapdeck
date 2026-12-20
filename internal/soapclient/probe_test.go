@@ -87,7 +87,7 @@ func TestProbeDiagnosesEachStage(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !r.Reached || r.Verified || !strings.Contains(r.VerifyError, "unknown authority") || !r.ClientCertRequested || len(r.Chain) == 0 {
+	if !r.Reached || r.Verified || r.ChainTrusted || !untrustedIssuer(r.VerifyError) || !r.ClientCertRequested || len(r.Chain) == 0 {
 		t.Fatalf("stage1: %+v", r)
 	}
 	if !has(r, "not signed by a CA") || !has(r, "asks for a client certificate") {
@@ -152,7 +152,7 @@ func TestCNOnlyCertificateNeedsHostnameOptOut(t *testing.T) {
 
 	// not yet trusted: both problems are reported separately
 	r0, _ := Probe(ctx, Request{Endpoint: srv.URL, Proxy: "none"})
-	if r0.ChainTrusted || !r0.NameMismatch || !r0.NoSAN || !strings.Contains(r0.ChainError, "unknown authority") {
+	if r0.ChainTrusted || !r0.NameMismatch || !r0.NoSAN || !untrustedIssuer(r0.ChainError) {
 		t.Fatalf("untrusted CN-only: %+v", r0)
 	}
 
@@ -185,7 +185,7 @@ func TestCNOnlyCertificateNeedsHostnameOptOut(t *testing.T) {
 	// the opt-out must NOT turn off chain validation: an untrusted issuer still fails
 	other := newProbeCA(t, "Other Root")
 	if _, err := Send(ctx, Request{Endpoint: srv.URL, Body: "<x/>", Proxy: "none", TLS: TLSConfig{CAPEM: other.caPEM, SkipHostnameCheck: true}}); err == nil ||
-		!strings.Contains(err.Error(), "unknown authority") {
+		!untrustedIssuer(err.Error()) {
 		t.Fatalf("untrusted chain must still be rejected, got %v", err)
 	}
 }

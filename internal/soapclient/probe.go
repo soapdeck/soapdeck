@@ -177,6 +177,11 @@ func dnString(raw []byte) string {
 	return seq.String()
 }
 
+func untrustedIssuer(message string) bool {
+	// macOS uses the native trust evaluator's wording instead of Go's.
+	return strings.Contains(message, "unknown authority") || strings.Contains(message, "certificate is not trusted")
+}
+
 func (p *ProbeResult) hints(wantVerify bool) {
 	add := func(s string) { p.Hints = append(p.Hints, s) }
 	if !p.Reached {
@@ -188,7 +193,7 @@ func (p *ProbeResult) hints(wantVerify bool) {
 	}
 	if !p.ChainTrusted && len(p.Chain) > 0 {
 		switch {
-		case strings.Contains(p.ChainError, "unknown authority"):
+		case untrustedIssuer(p.ChainError):
 			add("The certificate is not signed by a CA that this computer trusts. Trust the CA under “Server trust” (the button below does it for you).")
 			if len(p.Chain) == 1 && !p.Chain[0].SelfSigned {
 				add("The server sent only its own certificate, not the CA that signed it, so the button trusts the server certificate itself. If you have the CA file (“" + p.Chain[0].Issuer + "”), adding that is better.")
