@@ -17,8 +17,15 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
         with: { go-version-file: go.mod }
-      - run: gofmt -l . | (! grep .)
+      - name: Check Go formatting
         shell: bash
+        run: |
+          unformatted=$(gofmt -l .)
+          if [[ -n "$unformatted" ]]; then
+            echo 'Run gofmt -w . to format these files:'
+            printf '%s\n' "$unformatted"
+            exit 1
+          fi
       - run: go vet ./...
       - run: go test ./...
   release:
