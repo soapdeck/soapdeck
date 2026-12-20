@@ -1,0 +1,616 @@
+// Package wsdl loads WSDL 1.1 and 2.0 documents (with imports and XSD schemas) and
+// builds a service/operation model with generated sample SOAP requests.
+package wsdl
+
+import (
+	"bytes"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+
+	"github.com/soapdeck/soapdeck/internal/xmldom"
+)
+
+const (
+	nsWSDL   = "http://schemas.xmlsoap.org/wsdl/"
+	nsWSDL2  = "http://www.w3.org/ns/wsdl"
+	nsXSD    = "http://www.w3.org/2001/XMLSchema"
+	nsSOAP11 = "http://schemas.xmlsoap.org/wsdl/soap/"
+	nsSOAP12 = "http://schemas.xmlsoap.org/wsdl/soap12/"
+	Env11    = "http://schemas.xmlsoap.org/soap/envelope/"
+	Env12    = "http://www.w3.org/2003/05/soap-envelope"
+)
+
+// Definitions is the parsed, UI-friendly view of a WSDL.
+type Definitions struct {
+	Profile   []ProfileCheck `json:"profileChecks,omitempty"`
+	Name      string         `json:"name"`
+	Version   string         `json:"wsdlVersion"` // "1.1" or "2.0"
+	TargetNS  string         `json:"targetNamespace"`
+	Source    string         `json:"source"`
+	Services  []Service      `json:"services"`
+	Warnings  []string       `json:"warnings,omitempty"`
+	Documents []string       `json:"documents"` // every WSDL/XSD document that was loaded
+}
+
+type Service struct {
+	Name  string `json:"name"`
+	Ports []Port `json:"ports"`
+}
+
+type Port struct {
+	Name        string `json:"name"`
+	Binding     string `json:"binding"`
+	Address     string `json:"address"`
+	SOAPVersion string `json:"soapVersion"` // "1.1" or "1.2"
+	// Addressing is true when the binding's policy requires WS-Addressing headers (wsaw:UsingAddressing / wsam:Addressing),
+	// as WCF wsHttpBinding services do: without a wsa:Action header they answer with an ActionMismatch fault.
+	Addressing bool        `json:"addressing,omitempty"`
+	Operations []Operation `json:"operations"`
+}
+
+type Operation struct {
+	Name          string   `json:"name"`
+	Action        string   `json:"action"`
+	Style         string   `json:"style"`
+	Use           string   `json:"use"`
+	OneWay        bool     `json:"oneWay"`
+	Documentation string   `json:"documentation,omitempty"`
+	Faults        []string `json:"faults,omitempty"`
+	Request       string   `json:"request"`  // sample SOAP request envelope
+	Response      string   `json:"response"` // sample SOAP response envelope (empty for one-way)
+	InputNS       string   `json:"inputNs"`
+	InputName     string   `json:"inputName"` // first element in the request Body, used for mock routing
+}
+
+type qn struct{ ns, local string }
+
+type schemaInfo struct {
+	tns       string
+	qualified bool // elementFormDefault
+	attrQual  bool // attributeFormDefault
+}
+
+type item struct {
+	n *xmldom.Node
+	s *schemaInfo
+}
+
+type loader struct {
+	client    *http.Client
+	visited   map[string]bool
+	docs      []string
+	warnings  []string
+	messages  map[qn]*xmldom.Node
+	portTypes map[qn]*xmldom.Node
+	bindings  map[qn]*xmldom.Node
+	services  []*xmldom.Node
+	policies  map[string]*xmldom.Node // wsp:Policy by wsu:Id
+	ifaces    map[qn]*xmldom.Node     // WSDL 2.0
+	bindings2 map[qn]*xmldom.Node
+	services2 []*xmldom.Node
+	version   string
+	elements  map[qn]*item
+	ctypes    map[qn]*item
+	stypes    map[qn]*item
+	groups    map[qn]*item
+	agroups   map[qn]*item
+	attrs     map[qn]*item
+	rootTNS   string
+	rootName  string
+}
+
+func newLoader(c *http.Client) *loader {
+	if c == nil {
+		c = http.DefaultClient
+	}
+	return &loader{client: c, visited: map[string]bool{},
+		messages: map[qn]*xmldom.Node{}, portTypes: map[qn]*xmldom.Node{}, bindings: map[qn]*xmldom.Node{}, policies: map[string]*xmldom.Node{}, ifaces: map[qn]*xmldom.Node{}, bindings2: map[qn]*xmldom.Node{},
+		elements: map[qn]*item{}, ctypes: map[qn]*item{}, stypes: map[qn]*item{},
+		groups: map[qn]*item{}, agroups: map[qn]*item{}, attrs: map[qn]*item{}}
+}
+
+// Load reads a WSDL from a URL, a file path, or raw XML text.
+func Load(source string, client *http.Client) (*Definitions, error) {
+	l := newLoader(client)
+	src := strings.TrimSpace(source)
+	var root *xmldom.Node
+	var err error
+	if strings.HasPrefix(src, "<") {
+		root, err = xmldom.Parse(strings.NewReader(src))
+		if err != nil {
+			return nil, fmt.Errorf("parse WSDL text: %w", err)
+		}
+		l.docs = append(l.docs, "(pasted)")
+		err = l.addRoot(root, "")
+	} else {
+		err = l.loadDoc(src, true)
+	}
+	if err != nil {
+		return nil, err
+	}
+	d := l.build()
+	if l.version == "1.1" {
+		d.Profile = l.basicProfile()
+	}
+	d.Source = source
+	if len(src) > 0 && src[0] == '<' {
+		d.Source = "(pasted WSDL)"
+	}
+	return d, nil
+}
+
+func (l *loader) addRoot(root *xmldom.Node, loc string) error {
+	switch {
+	case root.Local == "definitions" && root.Space == nsWSDL:
+		l.rootTNS = root.Attr("targetNamespace")
+		l.rootName = root.Attr("name")
+		l.version = "1.1"
+		l.addWSDL(root, loc)
+	case root.Local == "description" && root.Space == nsWSDL2:
+		l.version = "2.0"
+		l.rootTNS = root.Attr("targetNamespace")
+		l.addWSDL2(root, loc)
+	case root.Local == "schema" && root.Space == nsXSD:
+		return fmt.Errorf("document is an XSD schema, not a WSDL")
+	default:
+		return fmt.Errorf("not a WSDL 1.1 or 2.0 document (root element is {%s}%s)", root.Space, root.Local)
+	}
+	return nil
+}
+
+func (l *loader) loadDoc(loc string, isRoot bool) error {
+	loc = normLoc(loc)
+	if l.visited[loc] {
+		return nil
+	}
+	l.visited[loc] = true
+	data, err := l.fetch(loc)
+	if err != nil {
+		return fmt.Errorf("load %s: %w", loc, err)
+	}
+	root, err := xmldom.Parse(bytes.NewReader(data))
+	if err != nil {
+		return fmt.Errorf("parse %s: %w", loc, err)
+	}
+	l.docs = append(l.docs, loc)
+	if isRoot {
+		return l.addRoot(root, loc)
+	}
+	if root.Local == "definitions" && root.Space == nsWSDL {
+		l.addWSDL(root, loc)
+	} else if root.Local == "description" && root.Space == nsWSDL2 {
+		l.addWSDL2(root, loc)
+	} else if root.Local == "schema" {
+		l.addSchema(root, loc, "")
+	}
+	return nil
+}
+
+func normLoc(loc string) string {
+	if strings.HasPrefix(loc, "file:///") {
+		r := loc[8:]
+		if len(r) > 1 && r[1] == ':' {
+			return r
+		}
+		return "/" + r
+	}
+	return loc
+}
+
+func isHTTP(s string) bool {
+	return strings.HasPrefix(s, "http://") || strings.HasPrefix(s, "https://")
+}
+
+func resolveLoc(base, ref string) string {
+	ref = normLoc(ref)
+	if isHTTP(ref) || base == "" {
+		return ref
+	}
+	if isHTTP(base) {
+		bu, err1 := url.Parse(base)
+		ru, err2 := url.Parse(ref)
+		if err1 == nil && err2 == nil {
+			return bu.ResolveReference(ru).String()
+		}
+		return ref
+	}
+	if filepath.IsAbs(ref) {
+		return ref
+	}
+	return filepath.Join(filepath.Dir(base), ref)
+}
+
+func (l *loader) fetch(loc string) ([]byte, error) {
+	if isHTTP(loc) {
+		resp, err := l.client.Get(loc)
+		if err != nil {
+			return nil, err
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode != 200 {
+			return nil, fmt.Errorf("HTTP %s", resp.Status)
+		}
+		return io.ReadAll(io.LimitReader(resp.Body, 64<<20))
+	}
+	return os.ReadFile(loc)
+}
+
+func (l *loader) addWSDL(n *xmldom.Node, loc string) {
+	tns := n.Attr("targetNamespace")
+	for _, c := range n.Children {
+		if c.Local == "Policy" { // WS-Policy (WCF puts the binding policies at the top level)
+			if id := policyID(c); id != "" {
+				l.policies[id] = c
+			}
+			continue
+		}
+		if c.Space != nsWSDL {
+			continue
+		}
+		switch c.Local {
+		case "import":
+			if lc := c.Attr("location"); lc != "" {
+				if err := l.loadDoc(resolveLoc(loc, lc), false); err != nil {
+					l.warn("%v", err)
+				}
+			}
+		case "types":
+			for _, s := range c.Elems("schema") {
+				l.addSchema(s, loc, "")
+			}
+		case "message":
+			l.messages[qn{tns, c.Attr("name")}] = c
+		case "portType":
+			l.portTypes[qn{tns, c.Attr("name")}] = c
+		case "binding":
+			l.bindings[qn{tns, c.Attr("name")}] = c
+		case "service":
+			l.services = append(l.services, c)
+		}
+	}
+}
+
+func (l *loader) addSchema(n *xmldom.Node, loc, tnsOverride string) {
+	tns := n.Attr("targetNamespace")
+	if tns == "" {
+		tns = tnsOverride
+	}
+	s := &schemaInfo{tns: tns, qualified: n.Attr("elementFormDefault") == "qualified", attrQual: n.Attr("attributeFormDefault") == "qualified"}
+	for _, c := range n.Children {
+		name := c.Attr("name")
+		k := qn{tns, name}
+		it := &item{c, s}
+		switch c.Local {
+		case "element":
+			l.elements[k] = it
+		case "complexType":
+			l.ctypes[k] = it
+		case "simpleType":
+			l.stypes[k] = it
+		case "group":
+			l.groups[k] = it
+		case "attributeGroup":
+			l.agroups[k] = it
+		case "attribute":
+			l.attrs[k] = it
+		case "import", "include", "redefine":
+			sl := c.Attr("schemaLocation")
+			if sl == "" {
+				continue
+			}
+			l.loadSchemaDoc(resolveLoc(loc, sl), tns)
+		}
+	}
+}
+
+func (l *loader) loadSchemaDoc(loc, tnsOverride string) {
+	loc = normLoc(loc)
+	if l.visited[loc] {
+		return
+	}
+	l.visited[loc] = true
+	data, err := l.fetch(loc)
+	if err != nil {
+		l.warn("schema %s: %v", loc, err)
+		return
+	}
+	root, err := xmldom.Parse(bytes.NewReader(data))
+	if err != nil {
+		l.warn("schema %s: %v", loc, err)
+		return
+	}
+	l.docs = append(l.docs, loc)
+	if root.Local == "schema" {
+		l.addSchema(root, loc, tnsOverride)
+	}
+}
+
+func (l *loader) warn(f string, a ...any) {
+	m := fmt.Sprintf(f, a...)
+	for _, w := range l.warnings {
+		if w == m {
+			return
+		}
+	}
+	l.warnings = append(l.warnings, m)
+}
+
+func (l *loader) build() *Definitions {
+	d := &Definitions{Name: l.rootName, Version: l.version, TargetNS: l.rootTNS, Warnings: nil, Documents: l.docs}
+	d.Services = l.buildServices2()
+	for _, sn := range l.services {
+		svc := Service{Name: sn.Attr("name")}
+		for _, pn := range sn.Elems("port") {
+			svc.Ports = append(svc.Ports, l.buildPort(pn))
+		}
+		d.Services = append(d.Services, svc)
+	}
+	if d.Name == "" && len(d.Services) > 0 {
+		d.Name = d.Services[0].Name
+	}
+	if len(d.Services) == 0 && len(l.bindings) > 0 {
+		// No <service>: synthesize one port per binding so the operations stay usable.
+		svc := Service{Name: "(no service element)"}
+		var keys []qn
+		for k := range l.bindings {
+			keys = append(keys, k)
+		}
+		sort.Slice(keys, func(i, j int) bool { return keys[i].local < keys[j].local })
+		for _, k := range keys {
+			p := l.portFor(k.local, l.bindings[k], "")
+			svc.Ports = append(svc.Ports, p)
+		}
+		d.Services = append(d.Services, svc)
+	}
+	for i := range d.Services {
+		if d.Services[i].Ports == nil {
+			d.Services[i].Ports = []Port{}
+		}
+		for j := range d.Services[i].Ports {
+			if d.Services[i].Ports[j].Operations == nil {
+				d.Services[i].Ports[j].Operations = []Operation{}
+			}
+		}
+	}
+	d.Warnings = l.warnings
+	return d
+}
+
+func (l *loader) buildPort(pn *xmldom.Node) Port {
+	name := pn.Attr("name")
+	bq := qn{}
+	bq.ns, bq.local = pn.QName(pn.Attr("binding"))
+	addr := ""
+	for _, c := range pn.Children {
+		if c.Local == "address" {
+			addr = c.Attr("location")
+		}
+	}
+	b := l.bindings[bq]
+	if b == nil {
+		l.warn("port %s: binding %s not found", name, bq.local)
+		return Port{Name: name, Binding: bq.local, Address: addr}
+	}
+	p := l.portFor(name, b, addr)
+	p.Binding = bq.local
+	return p
+}
+
+func (l *loader) portFor(name string, b *xmldom.Node, addr string) Port {
+	p := Port{Name: name, Binding: b.Attr("name"), Address: addr, SOAPVersion: "1.1"}
+	sb := b.First("binding")
+	if sb == nil {
+		l.warn("binding %s is not a SOAP binding (HTTP/MIME bindings are not supported)", b.Attr("name"))
+		return p
+	}
+	p.Addressing = l.usesAddressing(b)
+	if sb.Space == nsSOAP12 {
+		p.SOAPVersion = "1.2"
+	} else if sb.Space != nsSOAP11 {
+		l.warn("binding %s is not a SOAP binding", b.Attr("name"))
+		return p
+	}
+	ptq := qn{}
+	ptq.ns, ptq.local = b.QName(b.Attr("type"))
+	pt := l.portTypes[ptq]
+	if pt == nil {
+		l.warn("portType %s not found for binding %s", ptq.local, b.Attr("name"))
+		return p
+	}
+	defStyle := sb.Attr("style")
+	if defStyle == "" {
+		defStyle = "document"
+	}
+	for _, bop := range b.Elems("operation") {
+		p.Operations = append(p.Operations, l.buildOperation(p.SOAPVersion, defStyle, bop, pt))
+	}
+	return p
+}
+
+func (l *loader) buildOperation(ver, defStyle string, bop, pt *xmldom.Node) Operation {
+	op := Operation{Name: bop.Attr("name"), Style: defStyle, Use: "literal"}
+	if so := bop.First("operation"); so != nil {
+		op.Action = so.Attr("soapAction")
+		if s := so.Attr("style"); s != "" {
+			op.Style = s
+		}
+	}
+	var ptop *xmldom.Node
+	for _, o := range pt.Elems("operation") {
+		if o.Attr("name") == op.Name {
+			ptop = o
+			break
+		}
+	}
+	var inMsg, outMsg *xmldom.Node
+	if ptop != nil {
+		if d := ptop.First("documentation"); d != nil {
+			op.Documentation = d.TrimText()
+		}
+		in, out := ptop.First("input"), ptop.First("output")
+		op.OneWay = out == nil
+		lookup := func(n *xmldom.Node) *xmldom.Node {
+			if n == nil {
+				return nil
+			}
+			q := qn{}
+			q.ns, q.local = n.QName(n.Attr("message"))
+			m := l.messages[q]
+			if m == nil {
+				l.warn("message %s not found (operation %s)", q.local, op.Name)
+			}
+			return m
+		}
+		inMsg, outMsg = lookup(in), lookup(out)
+		for _, f := range ptop.Elems("fault") {
+			op.Faults = append(op.Faults, f.Attr("name"))
+		}
+	}
+	op.Request = l.renderMessage(ver, &op, bop.First("input"), inMsg, op.Name)
+	if !op.OneWay {
+		op.Response = l.renderMessage(ver, &op, bop.First("output"), outMsg, op.Name+"Response")
+	}
+	op.InputNS, op.InputName = bodyRoot(op.Request)
+	return op
+}
+
+// renderMessage builds a sample SOAP envelope for one direction of an operation.
+func (l *loader) renderMessage(ver string, op *Operation, dir *xmldom.Node, msg *xmldom.Node, rpcWrapper string) string {
+	g := &gen{l: l, prefixes: map[string]string{}, stack: map[string]int{}}
+	var bodyXML, headerXML strings.Builder
+	var bodyNS string
+	var bodyParts map[string]bool
+	headerBound := map[string]bool{}
+	if dir != nil {
+		for _, c := range dir.Children {
+			switch c.Local {
+			case "body":
+				if u := c.Attr("use"); u != "" {
+					op.Use = u
+				}
+				bodyNS = c.Attr("namespace")
+				if ps := c.Attr("parts"); ps != "" {
+					bodyParts = map[string]bool{}
+					for _, x := range strings.Fields(ps) {
+						bodyParts[x] = true
+					}
+				}
+			case "header":
+				l.emitHeader(g, &headerXML, c)
+				headerBound[c.Attr("part")] = true
+			}
+		}
+	}
+	if msg != nil {
+		var parts []*xmldom.Node
+		for _, pn := range msg.Elems("part") {
+			if bodyParts != nil && !bodyParts[pn.Attr("name")] {
+				continue
+			}
+			if bodyParts == nil && headerBound[pn.Attr("name")] {
+				continue
+			}
+			parts = append(parts, pn)
+		}
+		if op.Style == "rpc" {
+			ind := 2
+			tag := rpcWrapper
+			if pf := g.pfx(bodyNS); pf != "" {
+				tag = pf + ":" + rpcWrapper
+			}
+			var inner strings.Builder
+			for _, pn := range parts {
+				g.partXML(&inner, pn, ind+1, true)
+			}
+			bodyXML.WriteString(strings.Repeat("  ", ind) + "<" + tag + ">\n" + inner.String() + strings.Repeat("  ", ind) + "</" + tag + ">\n")
+		} else {
+			for _, pn := range parts {
+				g.partXML(&bodyXML, pn, 2, false)
+			}
+		}
+	}
+	return g.envelope(ver, headerXML.String(), bodyXML.String())
+}
+
+// bodyRoot returns the namespace and local name of the first element inside soap:Body.
+func bodyRoot(env string) (ns, local string) {
+	root, err := xmldom.Parse(strings.NewReader(env))
+	if err != nil {
+		return "", ""
+	}
+	if b := root.First("Body"); b != nil && len(b.Children) > 0 {
+		return b.Children[0].Space, b.Children[0].Local
+	}
+	return "", ""
+}
+
+func (l *loader) emitHeader(g *gen, sb *strings.Builder, h *xmldom.Node) {
+	q := qn{}
+	q.ns, q.local = h.QName(h.Attr("message"))
+	m := l.messages[q]
+	if m == nil {
+		return
+	}
+	for _, pn := range m.Elems("part") {
+		if pn.Attr("name") == h.Attr("part") {
+			g.partXML(sb, pn, 2, false)
+		}
+	}
+}
+
+const nsWSU = "http://docs.oasis-open.org/wss/2004/01/oasis-200401-wss-wssecurity-utility-1.0.xsd"
+
+// addressing assertion namespaces: WSDL binding (2006), metadata (2007) and the old WS-Policy addressing (2004/08)
+var addrNS = map[string]bool{
+	"http://www.w3.org/2006/05/addressing/wsdl":               true,
+	"http://www.w3.org/2007/05/addressing/metadata":           true,
+	"http://schemas.xmlsoap.org/ws/2004/08/addressing/policy": true,
+	"http://www.w3.org/2007/02/addressing/metadata":           true,
+}
+
+func policyID(n *xmldom.Node) string {
+	if id := n.AttrNS(nsWSU, "Id"); id != "" {
+		return id
+	}
+	if id := n.Attr("Id"); id != "" {
+		return id
+	}
+	return n.Attr("Name")
+}
+
+// usesAddressing looks for an addressing assertion on the binding: directly, in an inline wsp:Policy,
+// or in a policy it references with wsp:PolicyReference.
+func (l *loader) usesAddressing(b *xmldom.Node) bool {
+	seen := map[*xmldom.Node]bool{}
+	var scan func(n *xmldom.Node) bool
+	scan = func(n *xmldom.Node) bool {
+		if n == nil || seen[n] {
+			return false
+		}
+		seen[n] = true
+		for _, c := range n.Children {
+			switch {
+			case (c.Local == "UsingAddressing" || c.Local == "Addressing") && addrNS[c.Space]:
+				return true
+			case c.Local == "PolicyReference":
+				if scan(l.policies[strings.TrimPrefix(c.Attr("URI"), "#")]) {
+					return true
+				}
+			case c.Local == "operation" || c.Local == "input" || c.Local == "output" || c.Local == "fault":
+				// per-operation policies are not considered here
+			default:
+				if scan(c) {
+					return true
+				}
+			}
+		}
+		return false
+	}
+	return scan(b)
+}

@@ -1,0 +1,369 @@
+package soapclient
+
+import (
+	"bytes"
+	"context"
+	"crypto/tls"
+	"encoding/base64"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"strings"
+	"time"
+
+	"github.com/soapdeck/soapdeck/internal/xmldom"
+)
+
+type Auth struct {
+	Type     string `json:"type"`               // none | basic | bearer | digest | ntlm | kerberos
+	Username string `json:"username,omitempty"` // for NTLM also DOMAIN\user or user@domain
+	Domain   string `json:"domain,omitempty"`   // NTLM
+	Password string `json:"password,omitempty"`
+	Token    string `json:"token,omitempty"`
+}
+
+// UserAgent is sent unless the request sets its own User-Agent header. main sets it to SoapDeck/<version>.
+var UserAgent = "SoapDeck"
+
+type Request struct {
+	Transport       RequestOptions    `json:"transport"`
+	Jar             http.CookieJar    `json:"-"`
+	Endpoint        string            `json:"endpoint"`
+	Action          string            `json:"action"`
+	SOAPVersion     string            `json:"soapVersion"` // 1.1 | 1.2
+	Body            string            `json:"body"`        // full envelope
+	Headers         map[string]string `json:"headers"`
+	Auth            Auth              `json:"auth"`
+	Security        Security          `json:"security"`
+	TLS             TLSConfig         `json:"tls"`
+	Proxy           string            `json:"proxy"`      // "" = environment, "none" = direct, else URL
+	TimeoutSec      int               `json:"timeoutSec"` // default 60
+	FollowRedirects *bool             `json:"followRedirects,omitempty"`
+	Verify          VerifyConfig      `json:"verify"`
+	Decrypt         DecryptConfig     `json:"decrypt"`
+	Attachments     []Attachment      `json:"attachments"`
+	// Client, when set, is used instead of building one per call (shared, keep-alive connections).
+	Client        *http.Client `json:"-"`
+	Packaging     string       `json:"packaging"`     // "" | mtom | swa
+	MTOMThreshold int          `json:"mtomThreshold"` // also optimize base64 text of at least this many characters (0 = only ${attachment:...})
+}
+
+type Fault struct {
+	Code   string `json:"code"`
+	Reason string `json:"reason"`
+	Detail string `json:"detail,omitempty"`
+}
+
+type TLSInfo struct {
+	Version     string     `json:"version"`
+	CipherSuite string     `json:"cipherSuite"`
+	ALPN        string     `json:"alpn,omitempty"`
+	ClientCert  bool       `json:"clientCertConfigured"`
+	Peer        []CertInfo `json:"peerCertificates"`
+}
+
+type Response struct {
+	Status        int               `json:"status"`
+	StatusText    string            `json:"statusText"`
+	Headers       map[string]string `json:"headers"`
+	Body          string            `json:"body"`
+	DurationMs    int64             `json:"durationMs"`
+	Size          int               `json:"size"`
+	Fault         *Fault            `json:"fault,omitempty"`
+	SentURL       string            `json:"sentUrl"`
+	SentHeaders   map[string]string `json:"sentHeaders"`
+	SentBody      string            `json:"sentBody"`
+	SentParts     []PartInfo        `json:"sentParts,omitempty"`
+	Attachments   []PartInfo        `json:"attachments,omitempty"`
+	TLS           *TLSInfo          `json:"tls,omitempty"`
+	Signature     *VerifyResult     `json:"signature,omitempty"`
+	Decryption    *DecryptResult    `json:"decryption,omitempty"`
+	DecryptedBody string            `json:"decryptedBody,omitempty"`
+}
+
+const maxResponse = 64 << 20
+
+// NewClient builds the HTTP client for a request (TLS identity, proxy, timeout, redirects). With keepAlive the
+// client reuses connections, so one client can be shared by many requests (load testing).
+func NewClient(r Request, keepAlive bool) (*http.Client, error) {
+	u, err := url.Parse(r.Endpoint)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") {
+		return nil, fmt.Errorf("endpoint must be an http(s) URL")
+	}
+	if r.Transport.TimeoutSec > 0 {
+		r.TimeoutSec = r.Transport.TimeoutSec
+	}
+	if r.Transport.FollowRedirects != nil {
+		r.FollowRedirects = r.Transport.FollowRedirects
+	}
+	timeout := time.Duration(r.TimeoutSec) * time.Second
+	if r.TimeoutSec <= 0 {
+		timeout = 60 * time.Second
+	}
+	tr := &http.Transport{
+		ForceAttemptHTTP2:     r.TLS.AllowHTTP2,
+		TLSHandshakeTimeout:   30 * time.Second,
+		ResponseHeaderTimeout: timeout,
+		DisableKeepAlives:     !keepAlive,
+		MaxIdleConns:          1024,
+		MaxIdleConnsPerHost:   1024,
+		IdleConnTimeout:       90 * time.Second,
+	}
+	var tcfg *tls.Config
+	if u.Scheme == "https" || !r.TLS.IsZero() {
+		tcfg, err = r.TLS.Build()
+		if err != nil {
+			return nil, err
+		}
+		tr.TLSClientConfig = tcfg
+	}
+	if !r.TLS.AllowHTTP2 {
+		tr.TLSNextProto = map[string]func(string, *tls.Conn) http.RoundTripper{} // non-nil empty map disables HTTP/2
+	}
+	switch strings.TrimSpace(r.Proxy) {
+	case "":
+		tr.Proxy = http.ProxyFromEnvironment
+	case "none":
+	default:
+		pu, err := url.Parse(r.Proxy)
+		if err != nil {
+			return nil, fmt.Errorf("bad proxy URL: %w", err)
+		}
+		tr.Proxy = http.ProxyURL(pu)
+	}
+	client := &http.Client{Transport: tr, Timeout: timeout, Jar: r.Jar}
+	if r.FollowRedirects != nil && !*r.FollowRedirects {
+		client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	}
+	return client, nil
+}
+
+func Send(ctx context.Context, r Request) (*Response, error) {
+	if r.Security.Reliable {
+		return sendReliable(ctx, r)
+	}
+	if strings.TrimSpace(r.Endpoint) == "" {
+		return nil, fmt.Errorf("endpoint is empty")
+	}
+	u, err := url.Parse(r.Endpoint)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") {
+		return nil, fmt.Errorf("endpoint must be an http(s) URL")
+	}
+	body := r.Body
+	if r.Packaging != "" {
+		if body, err = ExpandAttachments(body, r.Packaging, r.Attachments); err != nil {
+			return nil, err
+		}
+	}
+	body, err = SecureEnvelope(body, r.Security, r.TLS, r.Action, r.Endpoint)
+	if err != nil {
+		return nil, err
+	}
+	payload, charset, err := encodeEnvelope(body, r.Transport.Encoding, r.Packaging)
+	if err != nil {
+		return nil, err
+	}
+	var pk *Packaged
+	if r.Packaging != "" {
+		action := r.Action
+		if r.Transport.SkipAction {
+			action = ""
+		}
+		if pk, err = Package(body, r.Packaging, r.SOAPVersion, action, r.Attachments, r.MTOMThreshold); err != nil {
+			return nil, err
+		}
+		payload = pk.Body
+	}
+
+	client := r.Client
+	if client == nil {
+		// NTLM authenticates the connection, so its handshake needs keep-alive
+		if client, err = NewClient(r, r.Auth.Type == "ntlm"); err != nil {
+			return nil, err
+		}
+		if r.Auth.Type == "ntlm" {
+			defer client.CloseIdleConnections()
+		}
+	}
+	var tcfg *tls.Config
+	if tr, ok := client.Transport.(*http.Transport); ok {
+		tcfg = tr.TLSClientConfig
+	}
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, r.Endpoint, bytes.NewReader(payload))
+	if err != nil {
+		return nil, err
+	}
+	if r.SOAPVersion == "1.2" {
+		ct := "application/soap+xml; charset=" + charset
+		if r.Action != "" && !r.Transport.SkipAction {
+			ct += `; action="` + r.Action + `"`
+		}
+		req.Header.Set("Content-Type", ct)
+		req.Header.Set("Accept", "application/soap+xml, text/xml, */*")
+	} else {
+		req.Header.Set("Content-Type", "text/xml; charset="+charset)
+		req.Header.Set("SOAPAction", `"`+r.Action+`"`)
+		req.Header.Set("Accept", "text/xml, application/soap+xml, */*")
+	}
+	if pk != nil {
+		req.Header.Set("Content-Type", pk.ContentType)
+	}
+	req.Header.Set("User-Agent", UserAgent)
+	switch r.Auth.Type {
+	case "basic":
+		req.Header.Set("Authorization", "Basic "+base64.StdEncoding.EncodeToString([]byte(r.Auth.Username+":"+r.Auth.Password)))
+	case "bearer":
+		req.Header.Set("Authorization", "Bearer "+r.Auth.Token)
+	}
+	for k, v := range r.Headers {
+		if strings.TrimSpace(k) != "" {
+			req.Header.Set(k, v)
+		}
+	}
+
+	if r.Transport.SkipAction {
+		req.Header.Del("SOAPAction")
+	}
+	sent := map[string]string{"Host": req.URL.Host}
+	for k := range req.Header {
+		v := req.Header.Get(k)
+		if strings.EqualFold(k, "Authorization") {
+			v = redactAuth(v)
+		}
+		sent[k] = v
+	}
+
+	start := time.Now()
+	if r.Auth.Type == "kerberos" {
+		sent["Authorization"] = "Negotiate ********"
+	}
+	resp, err := doAuth(client, req, payload, r.Auth)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	data, err := io.ReadAll(io.LimitReader(resp.Body, maxResponse))
+	if err != nil {
+		return nil, fmt.Errorf("reading response: %w", err)
+	}
+	rootData := data
+	var atts []PartInfo
+	if rb, parts, ok := ParseMultipart(resp.Header.Get("Content-Type"), data); ok {
+		rootData, atts = rb, parts
+	}
+	rootData, err = decodeEnvelope(rootData, resp.Header.Get("Content-Type"))
+	if err != nil {
+		return nil, err
+	}
+	out := &Response{Status: resp.StatusCode, StatusText: resp.Status, Headers: map[string]string{},
+		Body: string(rootData), Attachments: atts, DurationMs: time.Since(start).Milliseconds(), Size: len(data),
+		SentURL: r.Endpoint, SentHeaders: sent, SentBody: body}
+	if pk != nil {
+		out.SentBody, out.SentParts = pk.Root, pk.Parts
+	}
+	for k := range resp.Header {
+		out.Headers[k] = strings.Join(resp.Header.Values(k), ", ")
+	}
+	plain := Inflate(rootData, atts)
+	if r.Decrypt.Enabled {
+		pt, info, derr := Decrypt(plain, r.Decrypt, r.TLS)
+		out.Decryption = info
+		if derr == nil && info != nil && info.Success {
+			plain = pt
+			out.DecryptedBody = string(pt)
+		}
+	}
+	out.Fault = ParseFault(plain)
+	if r.Verify.Enabled {
+		out.Signature = Verify(plain, r.Verify)
+	}
+	if resp.TLS != nil {
+		ti := &TLSInfo{Version: tlsVersion(resp.TLS.Version), CipherSuite: tls.CipherSuiteName(resp.TLS.CipherSuite),
+			ALPN: resp.TLS.NegotiatedProtocol, ClientCert: tcfg != nil && len(tcfg.Certificates) > 0}
+		for _, c := range resp.TLS.PeerCertificates {
+			ti.Peer = append(ti.Peer, describe(c))
+		}
+		out.TLS = ti
+	}
+	return out, nil
+}
+
+func redactAuth(v string) string {
+	if i := strings.IndexByte(v, ' '); i > 0 {
+		return v[:i] + " ********"
+	}
+	return "********"
+}
+
+func tlsVersion(v uint16) string {
+	switch v {
+	case tls.VersionTLS10:
+		return "TLS 1.0"
+	case tls.VersionTLS11:
+		return "TLS 1.1"
+	case tls.VersionTLS12:
+		return "TLS 1.2"
+	case tls.VersionTLS13:
+		return "TLS 1.3"
+	}
+	return fmt.Sprintf("0x%x", v)
+}
+
+// ParseFault extracts a SOAP 1.1 or 1.2 Fault from a response body, if present.
+func ParseFault(data []byte) *Fault {
+	if !bytes.Contains(data, []byte("Fault")) {
+		return nil
+	}
+	root, err := xmldom.Parse(bytes.NewReader(data))
+	if err != nil {
+		return nil
+	}
+	f := root.Find("Fault")
+	if f == nil || (f.Space != "http://schemas.xmlsoap.org/soap/envelope/" && f.Space != "http://www.w3.org/2003/05/soap-envelope") {
+		return nil
+	}
+	out := &Fault{}
+	if f.Space == "http://www.w3.org/2003/05/soap-envelope" {
+		if c := f.First("Code"); c != nil {
+			if v := c.First("Value"); v != nil {
+				out.Code = v.TrimText()
+			}
+		}
+		if r := f.First("Reason"); r != nil {
+			if t := r.First("Text"); t != nil {
+				out.Reason = t.TrimText()
+			}
+		}
+		if d := f.First("Detail"); d != nil {
+			out.Detail = flatten(d)
+		}
+		return out
+	}
+	if c := f.First("faultcode"); c != nil {
+		out.Code = c.TrimText()
+	}
+	if c := f.First("faultstring"); c != nil {
+		out.Reason = c.TrimText()
+	}
+	if d := f.First("detail"); d != nil {
+		out.Detail = flatten(d)
+	}
+	return out
+}
+
+func flatten(n *xmldom.Node) string {
+	var parts []string
+	var walk func(*xmldom.Node)
+	walk = func(x *xmldom.Node) {
+		if t := x.TrimText(); t != "" {
+			parts = append(parts, x.Local+": "+t)
+		}
+		for _, c := range x.Children {
+			walk(c)
+		}
+	}
+	walk(n)
+	return strings.Join(parts, "; ")
+}

@@ -1,0 +1,58 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<description xmlns="http://www.w3.org/ns/wsdl"
+             xmlns:tns="http://example.org/shop"
+             xmlns:xs="http://www.w3.org/2001/XMLSchema"
+             xmlns:wsoap="http://www.w3.org/ns/wsdl/soap"
+             xmlns:whttp="http://www.w3.org/ns/wsdl/http"
+             xmlns:wsam="http://www.w3.org/2007/05/addressing/metadata"
+             targetNamespace="http://example.org/shop">
+  <documentation>Shop service in WSDL 2.0</documentation>
+  <types>
+    <xs:schema targetNamespace="http://example.org/shop" elementFormDefault="qualified">
+      <xs:element name="getPrice"><xs:complexType><xs:sequence><xs:element name="sku" type="xs:string"/><xs:element name="qty" type="xs:int" minOccurs="0"/></xs:sequence></xs:complexType></xs:element>
+      <xs:element name="price"><xs:complexType><xs:sequence><xs:element name="amount" type="xs:decimal"/></xs:sequence></xs:complexType></xs:element>
+      <xs:element name="audit"><xs:complexType><xs:sequence><xs:element name="note" type="xs:string"/></xs:sequence></xs:complexType></xs:element>
+      <xs:element name="ping" type="xs:string"/>
+    </xs:schema>
+  </types>
+  <interface name="BaseI">
+    <fault name="oops" element="tns:audit"/>
+    <operation name="ping" pattern="http://www.w3.org/ns/wsdl/in-out">
+      <documentation>Liveness check</documentation>
+      <input messageLabel="In" element="tns:ping"/>
+      <output messageLabel="Out" element="#none"/>
+    </operation>
+  </interface>
+  <interface name="ShopI" extends="tns:BaseI">
+    <operation name="getPrice" pattern="http://www.w3.org/ns/wsdl/in-out" style="http://www.w3.org/ns/wsdl/style/iri">
+      <input messageLabel="In" element="tns:getPrice" wsam:Action="urn:wsam:getPrice"/>
+      <output messageLabel="Out" element="tns:price"/>
+      <outfault ref="tns:oops"/>
+    </operation>
+    <operation name="log" pattern="http://www.w3.org/ns/wsdl/in-only">
+      <input messageLabel="In" element="tns:audit"/>
+    </operation>
+    <operation name="anything" pattern="http://www.w3.org/ns/wsdl/in-out">
+      <input messageLabel="In" element="#any"/>
+      <output messageLabel="Out" element="#any"/>
+    </operation>
+    <operation name="notify" pattern="http://www.w3.org/ns/wsdl/out-only">
+      <output messageLabel="Out" element="tns:audit"/>
+    </operation>
+  </interface>
+  <binding name="ShopSoap12" interface="tns:ShopI" type="http://www.w3.org/ns/wsdl/soap"
+           wsoap:protocol="http://www.w3.org/2003/05/soap/bindings/HTTP/">
+    <operation ref="tns:getPrice" wsoap:action="urn:getPrice"/>
+    <operation ref="tns:log"/>
+  </binding>
+  <binding name="ShopSoap11" interface="tns:ShopI" type="http://www.w3.org/ns/wsdl/soap" wsoap:version="1.1"
+           wsoap:protocol="http://www.w3.org/2003/05/soap/bindings/HTTP/">
+    <operation ref="tns:getPrice" wsoap:action="urn:getPrice11"/>
+  </binding>
+  <binding name="ShopHttp" interface="tns:ShopI" type="http://www.w3.org/ns/wsdl/http"/>
+  <service name="ShopService" interface="tns:ShopI">
+    <endpoint name="Soap12" binding="tns:ShopSoap12" address="http://localhost:9000/shop"/>
+    <endpoint name="Soap11" binding="tns:ShopSoap11" address="http://localhost:9000/shop11"/>
+    <endpoint name="Rest" binding="tns:ShopHttp" address="http://localhost:9000/rest"/>
+  </service>
+</description>

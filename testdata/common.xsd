@@ -1,0 +1,6 @@
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" targetNamespace="http://example.com/common" elementFormDefault="unqualified">
+  <xs:complexType name="Base"><xs:sequence><xs:element name="id" type="xs:long"/></xs:sequence></xs:complexType>
+  <xs:complexType name="Person"><xs:complexContent><xs:extension xmlns:c="http://example.com/common" base="c:Base"><xs:sequence>
+    <xs:element name="name" type="xs:string"/><xs:element name="born" type="xs:date"/>
+    <xs:element name="friend" xmlns:c="http://example.com/common" type="c:Person" minOccurs="0"/></xs:sequence></xs:extension></xs:complexContent></xs:complexType>
+</xs:schema>

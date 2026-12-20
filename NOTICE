@@ -1,0 +1,49 @@
+SoapDeck
+Copyright 2026 The SoapDeck Authors
+
+Licensed under the Apache License, Version 2.0 (see LICENSE).
+
+This product includes third-party software. Each component keeps its own
+license; the full license texts are in the component's source distribution.
+
+Embedded in the web UI
+----------------------
+fontoxpath 3.34.0      MIT     Copyright (c) 2017 Fonto Group BV, Martin Middel
+slimdom 4.3.5          MIT
+xspattern 3.1.0        MIT
+prsc 4.0.0             MIT
+  (bundled into internal/query/engine.bundle.js; license headers are kept in that file)
+Inter                  SIL Open Font License 1.1
+Montserrat             SIL Open Font License 1.1
+  (internal/server/web/fonts; license text in internal/server/web/fonts/OFL.txt)
+
+Go modules compiled into the soapdeck binary
+--------------------------------------------
+github.com/beevik/etree                BSD-2-Clause
+github.com/dlclark/regexp2             MIT
+github.com/dop251/goja                 MIT
+github.com/dustin/go-humanize          MIT
+github.com/go-sourcemap/sourcemap      BSD-2-Clause
+github.com/google/pprof                Apache-2.0
+github.com/hashicorp/go-uuid           MPL-2.0 (unmodified; source at https://github.com/hashicorp/go-uuid)
+github.com/jcmturner/aescts            Apache-2.0
+github.com/jcmturner/dnsutils          Apache-2.0
+github.com/jcmturner/gofork            BSD-3-Clause
+github.com/jcmturner/goidentity        Apache-2.0
+github.com/jcmturner/gokrb5            Apache-2.0
+github.com/jcmturner/rpc               Apache-2.0
+github.com/jonboulle/clockwork         Apache-2.0
+github.com/mattn/go-isatty             MIT
+github.com/ncruces/go-strftime         MIT
+github.com/remyoudompheng/bigfft       BSD-3-Clause
+github.com/russellhaering/goxmldsig    Apache-2.0
+golang.org/x/crypto                    BSD-3-Clause
+golang.org/x/net                       BSD-3-Clause
+golang.org/x/sys                       BSD-3-Clause
+golang.org/x/text                      BSD-3-Clause
+modernc.org/libc                       BSD-3-Clause
+modernc.org/mathutil                   BSD-3-Clause
+modernc.org/memory                     BSD-3-Clause
+modernc.org/sqlite                     BSD-3-Clause
+software.sslmate.com/src/go-pkcs12     BSD-3-Clause
+The Go standard library                BSD-3-Clause

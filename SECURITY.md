@@ -1,0 +1,35 @@
+# Security policy
+
+SoapDeck handles client certificates, private keys and service credentials, so security reports are welcome and taken seriously.
+
+## Reporting a vulnerability
+
+Please report vulnerabilities privately through GitHub: open the repository's **Security** tab and choose **Report a vulnerability**. Do not open a public issue for a security problem.
+
+Include what you can of:
+
+- the SoapDeck version (`soapdeck version`) and operating system
+- what an attacker can do, and what they need first (a malicious WSDL, a project file someone opens, a network position, a local account)
+- steps or a small project that reproduces it
+
+You will get an acknowledgement within a few working days. Once a fix is released, the advisory credits you unless you prefer otherwise.
+
+## Supported versions
+
+Fixes go into the latest release. Please check that a problem still exists there before reporting.
+
+## What SoapDeck is designed to protect
+
+These are the security properties SoapDeck aims for. A way around any of them is a vulnerability:
+
+- The local server listens on the loopback interface only, requires a per-run token, and checks the `Host` header against DNS rebinding.
+- Secrets (passwords, tokens, private keys, sensitive header values) are encrypted at rest with a key held by the operating system, and are never written to project files, bundles, history or MCP tool output.
+- Scripts in projects (test scripts, mock dispatch) run in a sandbox without file system, network, process or timer access, with time limits.
+- The HTML preview of responses runs in a sandboxed frame with scripts and remote content blocked.
+- The MCP server is read-only unless started with `-allow-send`, and then only sends to hosts allowed with `-allow-host`.
+
+Opening a project file from someone else should never run code outside these sandboxes or send your stored secrets anywhere.
+
+## Test keys in this repository
+
+`testdata/keys/` contains private keys and certificates generated only for the test suite. They protect nothing and must never be used for real services.

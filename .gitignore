@@ -1,0 +1,7 @@
+/soapdeck.exe
+/soapdeck
+.data/
+*.log
+dist/
+*.exe~
+.pid
