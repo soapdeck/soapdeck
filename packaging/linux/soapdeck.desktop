@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=SoapDeck
+GenericName=SOAP Client
+Comment=Test SOAP web services, with WS-Security and mutual TLS
+Exec=soapdeck
+Icon=soapdeck
+Terminal=false
+Categories=Development;Network;
+Keywords=SOAP;WSDL;API;Testing;Mock;

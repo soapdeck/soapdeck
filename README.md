@@ -6,7 +6,7 @@ SoapDeck is a desktop SOAP client for Windows, macOS and Linux. Open a WSDL to g
 
 ## Start here
 
-Download the archive for your system from [Releases](https://github.com/soapdeck/soapdeck/releases), unpack it and launch `soapdeck` (`soapdeck.exe` on Windows). With Go installed, `go install github.com/soapdeck/soapdeck/cmd/soapdeck@latest` works too. SoapDeck opens its own window, or a browser tab if it can't find a supported Chromium browser. No Java installation is required.
+Download the archive for your system from [Releases](https://github.com/soapdeck/soapdeck/releases), unpack it and launch `soapdeck` (`soapdeck.exe` on Windows). On Debian or Ubuntu you can install the `.deb` instead (`sudo apt install ./soapdeck-*-linux-amd64.deb`), and on Fedora or RHEL the `.rpm` (`sudo dnf install ./soapdeck-*-linux-amd64.rpm`); both add a menu entry. With Go installed, `go install github.com/soapdeck/soapdeck/cmd/soapdeck@latest` works too. SoapDeck opens its own window, or a browser tab if it can't find a supported Chromium browser. No Java installation is required.
 
 | I have… | Where to start |
 |---|---|
@@ -144,11 +144,11 @@ The header shows the active **Environment** with a **Variables** button beside i
 
 ```
 go build -o soapdeck ./cmd/soapdeck            # local build (needs only Go)
-scripts/release.sh v1.0.0                      # dist/: tar.gz/zip per platform + SHA256SUMS
+scripts/release.sh v1.0.0                      # dist/: tar.gz/zip per platform, Linux .deb/.rpm, SHA256SUMS
 soapdeck version
 ```
 
-`scripts/release.sh` cross-compiles (CGO off, `-trimpath`, stripped, version stamped) for linux amd64/arm64/riscv64, macOS amd64/arm64 and Windows amd64/arm64, and packs each binary with the README and example WSDLs. The GitHub Actions workflow (`.github/workflows/release.yml`) runs gofmt, vet and tests on Linux, Windows and macOS for every push/PR, and on a `v*` tag builds the archives and publishes a GitHub release. Binaries are unsigned: macOS may need `xattr -d com.apple.quarantine soapdeck`, and Windows SmartScreen may warn.
+`scripts/release.sh` cross-compiles (CGO off, `-trimpath`, stripped, version stamped) for linux amd64/arm64/riscv64, macOS amd64/arm64 and Windows amd64/arm64, and packs each binary with the README and example WSDLs. For versions like `v1.2.3` it also builds `.deb` and `.rpm` packages for each Linux architecture from `packaging/nfpm.yaml`, using [nfpm](https://nfpm.goreleaser.com) (fetched by `go run` on first use, so that step needs network access). The packages install `/usr/bin/soapdeck` plus a desktop menu entry and icon. The GitHub Actions workflow (`.github/workflows/release.yml`) runs gofmt, vet and tests on Linux, Windows and macOS for every push/PR, and on a `v*` tag builds the archives and publishes a GitHub release. Binaries are unsigned: macOS may need `xattr -d com.apple.quarantine soapdeck`, and Windows SmartScreen may warn.
 
 ## Local database and history
 SoapDeck stores workspaces, code templates and request history in `soapdeck.db` in the data directory (`-data`, default: your config dir / `soapdeck`). Keep the data directory and any linked project folders when backing up. See [Secrets](#secrets) before moving to another account or computer.

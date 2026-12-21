@@ -1,0 +1,47 @@
+# .deb and .rpm packages for Linux, built by scripts/release.sh with nfpm.
+# release.sh sets VERSION and ARCH (Go arch: amd64, arm64, riscv64) in the environment, which nfpm expands,
+# and replaces ${STAGE} with the staged release folder before calling nfpm (nfpm doesn't expand paths).
+name: soapdeck
+version: ${VERSION}
+arch: ${ARCH}
+platform: linux
+section: devel
+priority: optional
+maintainer: SoapDeck <support@soapdeck.dev>
+vendor: SoapDeck
+homepage: https://soapdeck.dev
+license: Apache-2.0
+description: |-
+  Desktop client for testing SOAP web services.
+  Open a WSDL to get an editable request, or paste an existing SOAP envelope.
+  Supports WS-Security and mutual TLS, runs local mock services, and includes
+  a command line for running test suites in CI.
+
+contents:
+  - src: ${STAGE}/soapdeck
+    dst: /usr/bin/soapdeck
+    file_info: { mode: 0755 }
+  - src: packaging/linux/soapdeck.desktop
+    dst: /usr/share/applications/soapdeck.desktop
+    file_info: { mode: 0644 }
+  - src: assets/soapdeck-icon.svg
+    dst: /usr/share/icons/hicolor/scalable/apps/soapdeck.svg
+    file_info: { mode: 0644 }
+  - src: ${STAGE}/LICENSE
+    dst: /usr/share/doc/soapdeck/LICENSE
+    file_info: { mode: 0644 }
+  - src: ${STAGE}/NOTICE
+    dst: /usr/share/doc/soapdeck/NOTICE
+    file_info: { mode: 0644 }
+  - src: ${STAGE}/README.md
+    dst: /usr/share/doc/soapdeck/README.md
+    file_info: { mode: 0644 }
+  - src: ${STAGE}/docs/user-guide.md
+    dst: /usr/share/doc/soapdeck/user-guide.md
+    file_info: { mode: 0644 }
+  - src: ${STAGE}/docs/scripting.md
+    dst: /usr/share/doc/soapdeck/scripting.md
+    file_info: { mode: 0644 }
+  - src: ${STAGE}/examples/*
+    dst: /usr/share/soapdeck/examples/
+    file_info: { mode: 0644 }
