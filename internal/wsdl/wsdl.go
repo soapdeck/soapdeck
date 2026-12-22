@@ -83,6 +83,7 @@ type item struct {
 
 type loader struct {
 	client    *http.Client
+	files     memFiles // when set, documents are read from here only (LoadFiles)
 	visited   map[string]bool
 	docs      []string
 	warnings  []string
@@ -227,6 +228,9 @@ func resolveLoc(base, ref string) string {
 }
 
 func (l *loader) fetch(loc string) ([]byte, error) {
+	if l.files != nil {
+		return l.files.get(loc)
+	}
 	if isHTTP(loc) {
 		resp, err := l.client.Get(loc)
 		if err != nil {
