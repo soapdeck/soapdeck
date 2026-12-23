@@ -937,7 +937,7 @@ function renderResponse(pane, r, u) {
       (sg.signedParts?.length ? `<div class="section" style="margin-top:12px">Signed parts</div>${esc([...new Set(sg.signedParts)].join(', '))}` : '');
   } else if (u.res === 'tls') {
     if (!x.tls) body.innerHTML = '<div class="muted">Plain HTTP — no TLS.</div>';
-    else body.innerHTML = `<div class="grid2">${field('Protocol', esc(x.tls.version))}${field('Cipher', esc(x.tls.cipherSuite))}${field('Client certificate', x.tls.clientCertConfigured ? '<span class="ok">presented (mTLS)</span>' : '<span class="muted">none configured</span>')}</div>` +
+    else body.innerHTML = `<div class="grid2">${field('Protocol', esc(x.tls.version))}${field('Cipher', esc(x.tls.cipherSuite))}${field('Client certificate', x.tls.clientCertConfigured ? '<span class="ok">configured, sent whenever the server asks</span>' : '<span class="muted">none configured</span>')}</div>` +
       x.tls.peerCertificates.map((c, i) => `<div class="section" style="margin-top:14px">Server certificate #${i}</div><div class="grid2">${field('Subject', esc(c.subject))}${field('Issuer', esc(c.issuer))}${field('Valid', esc(c.notBefore) + ' → ' + esc(c.notAfter))}${c.dnsNames ? field('SANs', esc(c.dnsNames.join(', '))) : ''}</div>`).join('');
   } else {
     body.innerHTML = a.map(z => `<div class="${z.pass ? 'ok' : 'err'}">${z.pass ? '✔' : '✘'} ${asrtLabel(z)} <span class="muted">— ${esc(z.message)}</span></div>`).join('') || '<div class="muted">No assertions.</div>';

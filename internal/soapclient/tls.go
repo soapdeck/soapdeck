@@ -88,6 +88,14 @@ func (t TLSConfig) Build() (*tls.Config, error) {
 		}
 		cfg.Certificates = []tls.Certificate{c}
 	}
+	// Send the configured certificate whenever the server asks for one. Go's default sends nothing
+	// when the certificate's issuer isn't in the server's acceptable-CA list, so the handshake went
+	// ahead anonymously while the connection test (which always sends it) passed. curl and OpenSSL
+	// send it too; whether it's acceptable is the server's call, and its error says so.
+	if len(cfg.Certificates) > 0 {
+		c := &cfg.Certificates[0]
+		cfg.GetClientCertificate = func(*tls.CertificateRequestInfo) (*tls.Certificate, error) { return c, nil }
+	}
 	// Trust anchors: system pool plus any extra CA.
 	if t.CAFile != "" || t.CAPEM != "" {
 		pool, err := x509.SystemCertPool()

@@ -113,3 +113,42 @@ func TestMutualTLSAndWSSecurity(t *testing.T) {
 		t.Error("expected untrusted server error")
 	}
 }
+
+// A server that names other CAs in its certificate request must still get the configured client
+// certificate: Go's default would quietly send none, unlike the connection test.
+func TestClientCertSentWhenIssuerNotInServerCAList(t *testing.T) {
+	ca, caKey, caPEM, _ := issue(t, nil, nil, "Test CA", true, x509.ExtKeyUsageServerAuth)
+	_, _, srvCertPEM, srvKeyPEM := issue(t, ca, caKey, "localhost", false, x509.ExtKeyUsageServerAuth)
+	_, _, cliCertPEM, cliKeyPEM := issue(t, ca, caKey, "client-1", false, x509.ExtKeyUsageClientAuth)
+	other, _, _, _ := issue(t, nil, nil, "Some Other CA", true, x509.ExtKeyUsageServerAuth)
+	listed := x509.NewCertPool()
+	listed.AddCert(other)
+	srvPair, err := tls.X509KeyPair(srvCertPEM, srvKeyPEM)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got int
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got = len(r.TLS.PeerCertificates)
+		w.Header().Set("Content-Type", "text/xml")
+		io.WriteString(w, `<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/"><s:Body/></s:Envelope>`)
+	}))
+	// RequestClientCert asks without verifying; ClientCAs only fills the CA list sent to the client.
+	srv.TLS = &tls.Config{Certificates: []tls.Certificate{srvPair}, ClientCAs: listed, ClientAuth: tls.RequestClientCert}
+	srv.StartTLS()
+	defer srv.Close()
+
+	for _, v := range []uint16{tls.VersionTLS12, tls.VersionTLS13} {
+		srv.TLS.MaxVersion = v
+		srv.CloseClientConnections()
+		got = -1
+		req := Request{Endpoint: srv.URL, SOAPVersion: "1.1", Body: `<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/"><s:Body/></s:Envelope>`,
+			TLS: TLSConfig{CAPEM: string(caPEM), ClientCertPEM: string(cliCertPEM), ClientKeyPEM: string(cliKeyPEM)}}
+		if _, err := Send(context.Background(), req); err != nil {
+			t.Fatalf("%s: %v", tls.VersionName(v), err)
+		}
+		if got != 1 {
+			t.Errorf("%s: server received %d client certificates, want 1", tls.VersionName(v), got)
+		}
+	}
+}
