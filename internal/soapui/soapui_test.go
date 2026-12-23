@@ -91,6 +91,9 @@ func TestConvertSoapUIProject(t *testing.T) {
 	if len(proj.Suites) != 1 || len(proj.Suites[0].Cases) != 1 {
 		t.Fatalf("suites: %+v", proj.Suites)
 	}
+	if vars := proj.Suites[0].Vars; vars == nil || len(vars) != 0 {
+		t.Fatalf("suite without properties must encode vars as an empty array, got %#v", vars)
+	}
 	c := proj.Suites[0].Cases[0]
 	if c.Name != "Add works" || c.ContinueOnFail {
 		t.Errorf("case: %+v", c)

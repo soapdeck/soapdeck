@@ -1246,6 +1246,7 @@ const SICON = { pass: '✔', fail: '✘', error: '⚠', skipped: '–', running:
 const SCLS = { pass: 'ok', fail: 'err', error: 'err', skipped: 'muted', running: 'muted' };
 
 function renderSuite(p, su, ed) {
+  su.vars ??= []; // Older SoapUI imports stored null when the suite had no properties.
   const st = suiteSt[su.id] = suiteSt[su.id] || { run: null };
   if (!su.cases.find(c => c.id === st.selCase)) st.selCase = su.cases[0] && su.cases[0].id;
   const cs = su.cases.find(c => c.id === st.selCase);

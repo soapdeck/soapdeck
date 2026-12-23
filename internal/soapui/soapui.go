@@ -121,7 +121,7 @@ func (im *importer) expand(s, where string) string {
 }
 
 func properties(e *etree.Element) []any {
-	var out []any
+	out := []any{}
 	for _, p := range kids(kid(e, "properties"), "property") {
 		if n := text(p, "name"); n != "" {
 			out = append(out, map[string]any{"k": n, "v": text(p, "value")})

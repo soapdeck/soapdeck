@@ -159,6 +159,12 @@
     click(q('#imOk'));
     const p = await until(() => ws.projects.find(x => x.name === 'Calculator' && x.requests.every(r => r.opKey)), 'imported requests matched to operations');
     assert(p.suites.length === 1 && ws.envs.some(e => e.name === 'SoapUI: Calculator'), 'suite or environment missing');
+    const suite = p.suites[0];
+    suite.vars = null; // Simulate a project saved by the old importer.
+    openSuite(suite.id);
+    assert(q('#steps')?.textContent.includes('Add 40+2'), 'imported case steps missing');
+    click(q('.split .kv tr:last-child button'));
+    assert(suite.vars.length === 1, 'new variable was not added to the suite');
   });
 
   (async () => {
