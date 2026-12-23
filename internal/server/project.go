@@ -45,9 +45,11 @@ func (s *Server) manifestFor(project map[string]any, profiles []map[string]any) 
 	docs, ok := s.links.docs[src]
 	s.links.mu.Unlock()
 	if !ok {
-		if d, err := wsdl.Load(src, nil); err == nil {
-			docs = d.Documents
+		d, err := wsdl.Load(src, nil)
+		if err != nil { // copy only what is a WSDL: the path may come from an imported project and name any file
+			return m, []string{"WSDL not copied: " + err.Error()}
 		}
+		docs = d.Documents
 		s.links.mu.Lock()
 		s.links.docs[src] = docs
 		s.links.mu.Unlock()
@@ -266,6 +268,10 @@ func (s *Server) importManifests(w http.ResponseWriter, ms []*projfile.Manifest,
 			jsonErr(w, 500, err.Error())
 			return
 		}
+		delete(m.Project, "file") // only a folder the user picked is ever written to
+		if projfile.NeedsSourceReview(m.Project) {
+			m.Project["sourceReview"] = true
+		}
 		if linkDir != "" {
 			abs, _ := filepath.Abs(linkDir)
 			m.Project["file"] = abs
@@ -302,6 +308,10 @@ func (s *Server) projectReload(w http.ResponseWriter, r *http.Request) {
 	}
 	projfile.RestoreSecrets(m.Project, in.Project)
 	m.Project["id"], m.Project["file"] = str(in.Project, "id"), dir
+	changed := str(m.Project, "source") != str(in.Project, "source") || str(m.Project, "remoteSource") != str(in.Project, "remoteSource")
+	if projfile.NeedsSourceReview(m.Project) && (changed || in.Project["sourceReview"] == true) {
+		m.Project["sourceReview"] = true
+	}
 	s.setLinkHash(str(in.Project, "id"), dir)
 	jsonOut(w, imported{m.Project, m.Profiles})
 }

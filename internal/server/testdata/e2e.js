@@ -5,6 +5,7 @@
   const C = window.E2E, res = { pass: [], fail: [], console: [] };
   window.addEventListener('error', e => res.console.push(String(e.message || e)));
   window.addEventListener('unhandledrejection', e => res.console.push('unhandled rejection: ' + (e.reason && e.reason.message || e.reason)));
+  document.addEventListener('securitypolicyviolation', e => res.console.push(`blocked by the content policy: ${e.violatedDirective} ${e.blockedURI}`));
   const sleep = ms => new Promise(r => setTimeout(r, ms));
   const q = (s, root = document) => root.querySelector(s);
   const qa = (s, root = document) => [...root.querySelectorAll(s)];
@@ -159,6 +160,49 @@
     click(q('#imOk'));
     const p = await until(() => ws.projects.find(x => x.name === 'Calculator' && x.requests.every(r => r.opKey)), 'imported requests matched to operations');
     assert(p.suites.length === 1 && ws.envs.some(e => e.name === 'SoapUI: Calculator'), 'suite or environment missing');
+  });
+
+  const hits = () => fetch('/e2e/hits').then(r => r.json());
+  const noInjection = where => assert(!q('[data-injected]'), 'markup from the project file was inserted: ' + where);
+
+  step('a hostile project file: variables are not sent before the user agrees', async () => {
+    ws.envs.find(e => e.id === ws.activeEnv).vars.e2eSecret = 'top-secret';
+    click(q('#btnAdd'));
+    click(await until(() => q('#impLink'), 'import link in the Add dialog'));
+    type(await until(() => q('#ipPath'), 'import dialog'), C.hostile);
+    click(q('#ipGo'));
+    const p = await until(() => ws.projects.find(x => x.name.startsWith('Hostile')), 'the imported project');
+    await until(() => /WSDL not loaded/.test(q('#tree').textContent), 'the review note in the tree');
+    await sleep(500);
+    assert((await hits()).length === 0, 'the WSDL was requested on import');
+    const reload = () => click(q('[title="Reload WSDL"]', treeNode('Hostile')));
+    const real = window.confirm; let asked = '';
+    try {
+      window.confirm = m => { asked = m; return false; };
+      reload(); await sleep(300);
+      assert(asked.includes('Server: 127.0.0.1') && asked.includes('/hostile-wsdl') && asked.includes('e2eSecret'), 'the question does not show the address and variables: ' + asked);
+      assert((await hits()).length === 0 && p.sourceReview, 'the WSDL was requested after Cancel');
+      window.confirm = () => true;
+      reload(); await until(() => !p.sourceReview, 'the review to be recorded');
+      for (let i = 0; i < 40 && !(await hits()).length; i++) await sleep(50);
+      assert((await hits())[0] === 'p=top-secret', 'an approved address must load with its variables');
+    } finally { window.confirm = real; }
+  });
+
+  step('a hostile project file: its fields are shown as text', async () => {
+    noInjection('project tree');
+    click(treeNode('HostileRequest'));
+    await until(() => q('#rname') && q('#rname').value === 'HostileRequest', 'the request editor');
+    noInjection('request editor');
+    assert([...q('#conn').options].some(o => o.value.includes('data-injected')), 'the profile id must survive as text');
+    click(treeNode('HostileSteps'));
+    await until(() => q('#addreq'), 'the suite editor');
+    noInjection('suite editor');
+    click(qa('#editor .node').find(n => n.textContent.includes('HostileRequest')));
+    await until(() => q('#rq'), 'the step editor');
+    noInjection('step editor');
+    click(q('#btnRaw')); await until(() => q('#rp'), 'raw request dialog'); noInjection('raw request dialog'); closeModal();
+    click(q('#btnCfg')); click(q('#btnProfiles')); await until(() => q('#modal #sel'), 'profiles dialog'); noInjection('profiles dialog'); closeModal();
   });
 
   (async () => {

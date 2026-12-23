@@ -49,14 +49,16 @@ type Env struct {
 }
 
 type Project struct {
-	ID        string          `json:"id"`
-	Name      string          `json:"name"`
-	ProfileID string          `json:"profileId"`
-	Workspace string          `json:"workspace,omitempty"` // id of its workspace ("" = the default one)
-	Source    string          `json:"source"`              // the WSDL (path, URL or pasted XML); empty for raw-request projects
-	Requests  []SavedRequest  `json:"requests"`
-	Suites    []Suite         `json:"suites"`
-	Mock      json.RawMessage `json:"mock,omitempty"` // mock service settings (see mock.ProjectMock)
+	ID        string `json:"id"`
+	Name      string `json:"name"`
+	ProfileID string `json:"profileId"`
+	Workspace string `json:"workspace,omitempty"` // id of its workspace ("" = the default one)
+	Source    string `json:"source"`              // the WSDL (path, URL or pasted XML); empty for raw-request projects
+	// SourceReview: an imported project whose Source uses ${variables} and was not approved in the app yet
+	SourceReview bool            `json:"sourceReview,omitempty"`
+	Requests     []SavedRequest  `json:"requests"`
+	Suites       []Suite         `json:"suites"`
+	Mock         json.RawMessage `json:"mock,omitempty"` // mock service settings (see mock.ProjectMock)
 }
 
 type SavedRequest struct {

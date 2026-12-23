@@ -12,6 +12,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/soapdeck/soapdeck/internal/projfile"
 	"github.com/soapdeck/soapdeck/internal/store"
 )
 
@@ -211,5 +212,85 @@ func TestScrubXML(t *testing.T) {
 	in := `<wsse:Password Type="x">hunter2</wsse:Password><Password>${pass}</Password>`
 	if got := scrubXML(in); got != `<wsse:Password Type="x">(hidden)</wsse:Password><Password>${pass}</Password>` {
 		t.Fatal(got)
+	}
+}
+
+// An imported project's WSDL address may ask for variables: no tool may load it before the user agrees in the app.
+func TestUnreviewedSourceIsNotLoaded(t *testing.T) {
+	const envelope = `<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/"><s:Body/></s:Envelope>`
+	wsdlHits := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/wsdl" {
+			wsdlHits++
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "text/xml")
+		fmt.Fprint(w, envelope)
+	}))
+	defer srv.Close()
+	schema := []any{map[string]any{"type": "schema"}}
+	project := func(review bool) map[string]any {
+		p := map[string]any{"id": "p1", "name": "Imported", "source": srv.URL + "/wsdl?p=${apiKey}",
+			"requests": []any{
+				map[string]any{"id": "r1", "name": "Checked", "opKey": "a/b/c", "endpoint": srv.URL + "/ok", "soapVersion": "1.1", "body": envelope, "assertions": schema},
+				map[string]any{"id": "r2", "name": "Validated", "opKey": "a/b/c", "endpoint": srv.URL + "/ok", "soapVersion": "1.1", "body": envelope, "validateBeforeSend": true}},
+			"suites": []any{map[string]any{"id": "s1", "name": "Smoke", "cases": []any{map[string]any{"id": "c1", "name": "c", "steps": []any{
+				map[string]any{"id": "a", "type": "request", "requestId": "r1"}, map[string]any{"id": "b", "type": "request", "requestId": "r2"}}}}}}}
+		if review {
+			p["sourceReview"] = true
+		}
+		return p
+	}
+	folder := t.TempDir()
+	if err := projfile.WriteDir(folder, projfile.Build(project(false), nil)); err != nil {
+		t.Fatal(err)
+	}
+	start := func(projects []any, folders ...string) *session {
+		t.Helper()
+		dir := t.TempDir()
+		db, err := store.Open(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, _ := json.Marshal(map[string]any{"projects": projects, "profiles": []any{}, "activeEnv": "e1",
+			"envs": []any{map[string]any{"id": "e1", "name": "Local", "vars": map[string]any{"apiKey": "hidden-value"}}}})
+		if err := db.SaveWorkspace(b); err != nil {
+			t.Fatal(err)
+		}
+		db.Close()
+		s, err := New(Config{DataDir: dir, Projects: folders, AllowSend: true, Version: "test"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { s.Close() })
+		return &session{t: t, s: s}
+	}
+	for name, c := range map[string]*session{
+		"imported in the app": start([]any{project(true)}),
+		"given with -project": start([]any{}, folder),
+		"both":                start([]any{project(true)}, folder),
+	} {
+		for tool, args := range map[string]map[string]any{
+			"list_operations":    {"project": "Imported"},
+			"describe_operation": {"project": "Imported", "operation": "Add"},
+			"send_request":       {"project": "Imported", "request": "Checked"},
+			"run_suite":          {"project": "Imported", "suite": "Smoke"},
+		} {
+			if text, _ := c.call(tool, args); !strings.Contains(text, "review it first") {
+				t.Errorf("%s, %s: %s", name, tool, text)
+			}
+		}
+		if text, isErr := c.call("send_request", map[string]any{"project": "Imported", "request": "Validated"}); !isErr || !strings.Contains(text, "review it first") {
+			t.Errorf("%s, validated send: %s", name, text)
+		}
+		if wsdlHits != 0 {
+			t.Fatalf("%s: the address was requested %d times", name, wsdlHits)
+		}
+	}
+	// approved in the app: the folder with the same address loads too
+	start([]any{project(false)}, folder).call("list_operations", map[string]any{"project": "Imported"})
+	if wsdlHits != 1 {
+		t.Fatalf("approved address requested %d times", wsdlHits)
 	}
 }

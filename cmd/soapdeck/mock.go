@@ -52,6 +52,10 @@ func runMock(args []string) int {
 		fmt.Fprintf(os.Stderr, "error: project %q has no WSDL, so there is nothing to mock\n", p.Name)
 		return 2
 	}
+	if p.SourceReview {
+		fmt.Fprintln(os.Stderr, "error:", suite.ErrSourceReview)
+		return 2
+	}
 	vars := map[string]string{}
 	if e := ws.Env(*envName); e != nil {
 		vars = e.Vars

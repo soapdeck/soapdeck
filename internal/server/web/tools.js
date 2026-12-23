@@ -17,7 +17,7 @@ function transportOptions(body,r) {
 
 async function validateDraft(p,r){
   try{
-    const result=await api('validate',{body:{request:buildRequest(p,r),vars:envVars(),source:p.source,opKey:r.opKey}});
+    const result=await api('validate',{body:{request:buildRequest(p,r),vars:envVars(),source:p.source,sourceReview:!!p.sourceReview,opKey:r.opKey}});
     toast(result.schema?'Request matches the WSDL schema':'SOAP envelope valid · no WSDL operation attached');
   }catch(e){modal(`<h3>Request validation</h3><pre class="xml">${esc(e.message)}</pre><div class="row"><button class="primary">Back to request</button></div>`,c=>$('button',c).onclick=closeModal);}
 }
@@ -40,7 +40,7 @@ function wsdlTools(p){
   const model=models[p.id], remote=p.remoteSource || p.source;
   const items=[];
   for(const service of model?.services||[]) for(const port of service.ports||[]) for(const op of port.operations||[]) items.push({service,port,op});
-  const canCache=/^https?:\/\//i.test(String(remote).replace(/\$\{([^}]+)\}/g,(m,k)=>envVars()[k]??m));
+  const canCache=!p.sourceReview && /^https?:\/\//i.test(String(remote).replace(/\$\{([^}]+)\}/g,(m,k)=>envVars()[k]??m));
   modal(`<h3>WSDL tools · ${esc(p.name)}</h3>
     <div class="cg-tools"><button id="html" ${model?'':'disabled'}>Save HTML reference</button>
     ${model?.profileChecks?.length?'<button id="profile">WS-I compliance report</button>':''}

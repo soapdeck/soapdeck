@@ -352,10 +352,10 @@ function renderTreeInner() {
     const open = !collapsed[p.id];
     const pp = profileOf(p);
     const ls = p.file ? linkStatus[p.id] : null;
-    const linkBadge = !p.file ? '' : ls && ls.state !== 'ok' ? ` <span class="badge warn" data-link="${p.id}" title="${esc(ls.state === 'changed' ? 'The project folder changed outside SoapDeck (for example a git pull). Click to reload it.' : ls.state === 'missing' ? 'The project folder is missing: ' + p.file : 'Writing the project folder failed: ' + (ls.message || ''))}">${icon('folder')} ${ls.state === 'changed' ? 'changed' : ls.state}</span>` : ` <span class="badge" title="Saved to ${esc(p.file)} on every change">${icon('folder')}</span>`;
+    const linkBadge = !p.file ? '' : ls && ls.state !== 'ok' ? ` <span class="badge warn" data-link="${esc(p.id)}" title="${esc(ls.state === 'changed' ? 'The project folder changed outside SoapDeck (for example a git pull). Click to reload it.' : ls.state === 'missing' ? 'The project folder is missing: ' + p.file : 'Writing the project folder failed: ' + (ls.message || ''))}">${icon('folder')} ${ls.state === 'changed' ? 'changed' : ls.state}</span>` : ` <span class="badge" title="Saved to ${esc(p.file)} on every change">${icon('folder')}</span>`;
     const n = node(icon('chevron'), `<b>${esc(p.name)}</b>${pp ? ` <span class="badge acc" title="Connection profile: ${esc(pp.name)}">${icon('lock')} ${esc(pp.name)}</span>` : ''}${linkBadge}`, [
       ...(!p.raw ? [['checks', 'WSDL tools: suite, HTML, offline copy and WS-I report', () => wsdlTools(p)]] : []),
-      ...(p.raw ? [['plus', 'New raw request', () => newRawRequest(p)]] : [['refresh', 'Reload WSDL', () => loadModel(p, true)]]), ['folder', 'Project file (save to a folder for git, export, reload)', () => projectFileDialog(p)], ['edit', 'Edit project', () => editProject(p)], ...(ws.workspaces.length > 1 ? [['move', 'Move to another workspace', () => moveProject(p)]] : []), ['trash', 'Remove project', () => { if (confirm(`Remove project "${p.name}"?`)) removeProject(p); }]
+      ...(p.raw ? [['plus', 'New raw request', () => newRawRequest(p)]] : [['refresh', 'Reload WSDL', () => { if (reviewSource(p)) loadModel(p, true); }]]), ['folder', 'Project file (save to a folder for git, export, reload)', () => projectFileDialog(p)], ['edit', 'Edit project', () => editProject(p)], ...(ws.workspaces.length > 1 ? [['move', 'Move to another workspace', () => moveProject(p)]] : []), ['trash', 'Remove project', () => { if (confirm(`Remove project "${p.name}"?`)) removeProject(p); }]
     ], () => { collapsed[p.id] = open; renderTree(); });
     n.classList.add('proj'); n.classList.toggle('open', open);
     const lb = n.querySelector('[data-link]'); if (lb) lb.onclick = e => { e.stopPropagation(); projectFileDialog(p); };
@@ -393,7 +393,7 @@ function renderTreeInner() {
     const sh = kids.lastChild; const addS = document.createElement('button'); addS.className = 'ghost iconbtn'; addS.title = 'New test suite'; addS.innerHTML = icon('plus'); addS.onclick = () => newSuite(p); sh.append(addS);
     if (!(p.suites || []).length) kids.append(div('tree-note', 'No suites yet'));
     for (const su of (p.suites || [])) {
-      const sn = node(icon('checks'), esc(su.name) + ` <span class="badge">${su.cases.length} case${su.cases.length === 1 ? '' : 's'}</span>`, [['play', 'Run suite', () => runSuite(p, su)], ['copy', 'Duplicate suite', () => duplicateSuite(p, su)], ['trash', 'Delete suite', () => { if (confirm(`Delete test suite "${su.name}"?`)) deleteSuite(p, su); }]], () => openSuite(su.id));
+      const sn = node(icon('checks'), esc(su.name) + ` <span class="badge">${esc(su.cases.length)} case${su.cases.length === 1 ? '' : 's'}</span>`, [['play', 'Run suite', () => runSuite(p, su)], ['copy', 'Duplicate suite', () => duplicateSuite(p, su)], ['trash', 'Delete suite', () => { if (confirm(`Delete test suite "${su.name}"?`)) deleteSuite(p, su); }]], () => openSuite(su.id));
       if (activeReq === 'suite:' + su.id) sn.classList.add('sel');
       kids.append(sn);
     }
@@ -416,8 +416,24 @@ function node(tw, html, acts, click, title) {
   return d;
 }
 
+// An imported project whose WSDL address uses ${variables} (sourceReview, set by the server) is not loaded until
+// the user has seen the address: loading fills in values, which may be passwords, and sends them there.
+const sourceVars = p => [...new Set([...`${p.source || ''} ${p.remoteSource || ''}`.matchAll(/\$\{([^}]+)\}/g)].map(m => m[1]))].join(', ');
+function reviewSource(p) {
+  if (!p.sourceReview || !sourceVars(p)) { delete p.sourceReview; return true; }
+  const show = s => !s ? [] : s.trim().startsWith('<') ? s.match(/[^\s"'<>]*\$\{[^}]+\}[^\s"'<>]*/g) || [] : [s];
+  const cut = (s, n) => s.length > n ? s.slice(0, n) + '…' : s;
+  // name the server on its own line: in a long address it can hide behind "user@" or far to the right
+  const server = s => { const m = s.replace(/\$\{[^}]*\}/g, v => v.replace(/[\/?#@]/g, '_')).match(/^\s*https?:\/\/([^\/?#]*)/i); return m ? cut(m[1].split('@').pop(), 200) : 'set by the variables or a local path'; };
+  const from = [...show(p.source), ...show(p.remoteSource)].slice(0, 5).map(s => `Server: ${server(s)}\nAddress: ${cut(s, 200)}`).join('\n\n');
+  if (!confirm(`The imported project "${cut(String(p.name).replace(/\s+/g, ' '), 60)}" uses your variables in its WSDL address.\n\n${from}\n\nLoading it sends the values of these variables there: ${cut(sourceVars(p), 300)}\n\nLoad it?`)) return false;
+  delete p.sourceReview; save(); return true;
+}
 async function loadModel(p, force) {
   if (p.raw) { models[p.id] = { services: [], warnings: [] }; renderTree(); return; }
+  if (p.sourceReview) {
+    delete models[p.id]; p.loadError = `WSDL not loaded: its address uses your variables (${sourceVars(p)}). Choose Reload WSDL to review it.`; renderTree(); return;
+  }
   if (models[p.id] && !force) return;
   p.loadError = ''; delete models[p.id]; renderTree();
   try {
@@ -543,7 +559,7 @@ function renderEditor() {
   $('#ver', bar).value = r.soapVersion;
   const cs = $('#conn', bar), dp = profileOf(p);
   cs.innerHTML = `<option value="">${dp ? 'Project: ' + esc(dp.name) : 'Project default (none)'}</option><option value="-">No profile (system trust)</option>` +
-    ws.profiles.filter(x => !dp || x.id !== dp.id).map(x => `<option value="${x.id}">${esc(x.name)} (this request only)</option>`).join('') + '<option value="__new">Manage connections…</option>';
+    ws.profiles.filter(x => !dp || x.id !== dp.id).map(x => `<option value="${esc(x.id)}">${esc(x.name)} (this request only)</option>`).join('') + '<option value="__new">Manage connections…</option>';
   cs.value = r.profileId || '';
   if (cs.value !== (r.profileId || '')) cs.value = '';
   cs.onchange = () => {
@@ -561,7 +577,7 @@ function renderEditor() {
   const split = div('split'); ed.append(split);
   const left = div('pane'), right = div('pane'); split.append(left, right);
   // request side
-  const cnt = n => n ? `<span class="n">${n}</span>` : '', dot = on => on ? '<span class="dot" title="On"></span>' : '';
+  const cnt = n => n ? `<span class="n">${esc(n)}</span>` : '', dot = on => on ? '<span class="dot" title="On"></span>' : '';
   const sc = r.security || {}, secOn = sc.usernameToken || sc.timestamp || sc.addressing || sc.reliable || sc.sign || sc.encrypt || (r.verify || {}).enabled || (r.decrypt || {}).enabled;
   const tabs = [['body', 'Body'], ['att', 'Attachments', cnt((r.attachments || []).length)], ['headers', 'Headers', cnt(r.headers.filter(h => h.k).length)], ['auth', 'Auth', dot(r.auth && r.auth.type && r.auth.type !== 'none')], ['sec', 'WS-Security', dot(secOn)], ['asrt', 'Assertions', cnt((r.assertions || []).length)]];
   left.append(subTabs(tabs, u.req, k => { u.req = k; renderEditor(); }));
@@ -863,7 +879,7 @@ async function send(p, r) {
   paintBusy();
   const w = $('#respane'); if (w) { w.innerHTML = ''; renderResponse(w, r, ui[r.id]); }
   try {
-    results[r.id] = await api('send', { body: { request: buildRequest(p, r), validateBeforeSend:r.validateBeforeSend, vars: envVars(), assertions: r.assertions, source: p.source || '', opKey: r.opKey || '', meta: { projectId: p.id, requestId: r.id, name: r.name }, history: { enabled: ST().history !== false, keep: +ST().historyKeep || 5000 } }, signal: ctl.signal });
+    results[r.id] = await api('send', { body: { request: buildRequest(p, r), validateBeforeSend:r.validateBeforeSend, vars: envVars(), assertions: r.assertions, source: p.source || '', sourceReview: !!p.sourceReview, opKey: r.opKey || '', meta: { projectId: p.id, requestId: r.id, name: r.name }, history: { enabled: ST().history !== false, keep: +ST().historyKeep || 5000 } }, signal: ctl.signal });
     ui[r.id].res = ui[r.id].res === 'tls' ? 'tls' : 'body';
   } catch (e) {
     if (e.name === 'AbortError') toast('Request cancelled'); // keep the previous response on screen
@@ -1064,7 +1080,7 @@ function renderMock(p, ed) {
       const open = !!st.open[key];
       const edited = os.responses.length > 1 || os.responses.some(r => r.body !== op.response || +r.status !== 200);
       const g = div('mo-op' + (open ? ' open' : '') + (st.sel && st.sel.key === key ? ' has-sel' : ''));
-      g.innerHTML = `<button type="button" class="mo-h" aria-expanded="${open}" title="${esc(op.name)}"><span class="chev">${icon('chevron')}</span><span class="mo-name">${esc(op.name)}</span>${op.oneWay ? '<span class="badge">one-way</span>' : ''}${edited ? '<span class="dot" title="Customized"></span>' : ''}${os.responses.length > 1 ? `<span class="mo-count" title="${os.responses.length} responses">${os.responses.length}</span>` : ""}</button>`;
+      g.innerHTML = `<button type="button" class="mo-h" aria-expanded="${open}" title="${esc(op.name)}"><span class="chev">${icon('chevron')}</span><span class="mo-name">${esc(op.name)}</span>${op.oneWay ? '<span class="badge">one-way</span>' : ''}${edited ? '<span class="dot" title="Customized"></span>' : ''}${os.responses.length > 1 ? `<span class="mo-count" title="${esc(os.responses.length)} responses">${esc(os.responses.length)}</span>` : ""}</button>`;
       $('.mo-h', g).onclick = () => { st.open[key] = !st.open[key]; drawOps(); };
       if (open) {
         const rs = div('mo-resps');
@@ -1312,8 +1328,8 @@ function renderSteps(p, su, cs, st, host) {
   host.innerHTML = '';
   const reqName = id => (p.requests.find(r => r.id === id) || {}).name || '(missing request)';
   cs.steps.forEach((s, i) => {
-    const label = s.type === 'callback' ? 'Wait for callback' : s.type === 'goto' ? '↪ Conditional goto' : s.type === 'call' ? `Run case: ${esc(su.cases.find(x => x.id === s.caseId)?.name || 'choose a case')}` : s.type === 'delay' ? `⏱ Delay ${s.delayMs || 0} ms` : s.type === 'set' ? '≔ Set variables' : s.type === 'script' ? `<span class="badge acc">JS</span> ${esc(s.name || 'Script')}` : `✉ ${esc(s.name || reqName(s.requestId))}`;
-    const n = node(`<input type="checkbox" ${s.disabled ? '' : 'checked'} style="width:auto">`, label + (s.extract && s.extract.length ? ` <span class="badge">${s.extract.length} extract</span>` : ''),
+    const label = s.type === 'callback' ? 'Wait for callback' : s.type === 'goto' ? '↪ Conditional goto' : s.type === 'call' ? `Run case: ${esc(su.cases.find(x => x.id === s.caseId)?.name || 'choose a case')}` : s.type === 'delay' ? `⏱ Delay ${esc(s.delayMs || 0)} ms` : s.type === 'set' ? '≔ Set variables' : s.type === 'script' ? `<span class="badge acc">JS</span> ${esc(s.name || 'Script')}` : `✉ ${esc(s.name || reqName(s.requestId))}`;
+    const n = node(`<input type="checkbox" ${s.disabled ? '' : 'checked'} style="width:auto">`, label + (s.extract && s.extract.length ? ` <span class="badge">${esc(s.extract.length)} extract</span>` : ''),
       [['↑', 'Up', () => { if (i) { [cs.steps[i - 1], cs.steps[i]] = [cs.steps[i], cs.steps[i - 1]]; save(); renderEditor(); } }], ['↓', 'Down', () => { if (i < cs.steps.length - 1) { [cs.steps[i + 1], cs.steps[i]] = [cs.steps[i], cs.steps[i + 1]]; save(); renderEditor(); } }], ['✕', 'Remove', () => { cs.steps.splice(i, 1); save(); renderEditor(); }]],
       () => { st.selStep = st.selStep === s.id ? null : s.id; renderEditor(); });
     n.querySelector('input').onclick = e => { e.stopPropagation(); s.disabled = !e.target.checked; save(); };
@@ -1322,7 +1338,7 @@ function renderSteps(p, su, cs, st, host) {
     if (s.id !== st.selStep) return;
     const ed = div(''); ed.style.cssText = 'margin:4px 0 12px 24px;padding:10px;background:var(--bg3);border-radius:8px';
     if (s.type === 'request' || s.type==='callback') {
-      ed.innerHTML = `<div class="grid2" style="grid-template-columns:110px 1fr"><label>Request</label><select id="rq">${p.requests.map(r => `<option value="${r.id}" ${r.id === s.requestId ? 'selected' : ''}>${esc(r.name)}</option>`).join('')}</select><label>Step name</label><input id="sn" placeholder="(request name)"></div>
+      ed.innerHTML = `<div class="grid2" style="grid-template-columns:110px 1fr"><label>Request</label><select id="rq">${p.requests.map(r => `<option value="${esc(r.id)}" ${r.id === s.requestId ? 'selected' : ''}>${esc(r.name)}</option>`).join('')}</select><label>Step name</label><input id="sn" placeholder="(request name)"></div>
         <div class="section" style="margin:12px 0 6px">Extract into variables (available to later steps as \${name})</div><div id="ex"></div>
         <div class="section" style="margin:12px 0 6px">Extra assertions (the request's own assertions also apply)</div><div id="as"></div>`;
       if(s.type==='callback') {
@@ -1373,7 +1389,7 @@ function renderSteps(p, su, cs, st, host) {
     host.append(ed);
   });
   const add = div(''); add.style.marginTop = '8px';
-  add.innerHTML = `<select id="addreq" style="width:auto"><option value="">+ Request step…</option>${p.requests.map(r => `<option value="${r.id}">${esc(r.name)}</option>`).join('')}</select> <button class="ghost small" id="adddel">+ Delay</button> <button class="ghost small" id="addset">+ Set variables</button> <button class="ghost small" id="addjs">+ Script</button>`;
+  add.innerHTML = `<select id="addreq" style="width:auto"><option value="">+ Request step…</option>${p.requests.map(r => `<option value="${esc(r.id)}">${esc(r.name)}</option>`).join('')}</select> <button class="ghost small" id="adddel">+ Delay</button> <button class="ghost small" id="addset">+ Set variables</button> <button class="ghost small" id="addjs">+ Script</button>`;
   host.append(add);
   for (const [type,label] of [['goto','Conditional goto'],['call','Run test case'],['callback','Wait for callback']]) {
     const button=document.createElement('button');button.className='ghost small';button.textContent='+ '+label;
@@ -1635,7 +1651,7 @@ function newRawRequest(target) {
     ${field('Project', '<select id="rp"></select>')}
     </div><p class="muted" id="rnote"></p>
     <div class="row"><button id="cancel">Cancel</button><button id="ok" class="primary">Create</button></div>`, c => {
-    $('#rp', c).innerHTML = visProjects().map(p => `<option value="${p.id}" ${cur && cur.id === p.id ? 'selected' : ''}>${esc(p.name)}${p.raw ? '' : ' (WSDL project)'}</option>`).join('') + `<option value="" ${cur ? '' : 'selected'}>➕ New raw project “Raw requests”</option>`;
+    $('#rp', c).innerHTML = visProjects().map(p => `<option value="${esc(p.id)}" ${cur && cur.id === p.id ? 'selected' : ''}>${esc(p.name)}${p.raw ? '' : ' (WSDL project)'}</option>`).join('') + `<option value="" ${cur ? '' : 'selected'}>➕ New raw project “Raw requests”</option>`;
     let parsed = null;
     const imp = $('#imp', c);
     imp.oninput = () => {
@@ -1690,7 +1706,7 @@ function closeModal() {
   if ($('#modalCard').classList.contains('cg')) $('#modalCard').replaceChildren();
 }
 
-function profileOptions(sel) { return '<option value="">(none — system trust, no client cert)</option>' + ws.profiles.map(x => `<option value="${x.id}" ${x.id === sel ? 'selected' : ''}>${esc(x.name)}</option>`).join(''); }
+function profileOptions(sel) { return '<option value="">(none — system trust, no client cert)</option>' + ws.profiles.map(x => `<option value="${esc(x.id)}" ${x.id === sel ? 'selected' : ''}>${esc(x.name)}</option>`).join(''); }
 
 // ---- WSDL upload: files are stored in the app's data folder so relative imports keep working ----
 const WSDL_EXT = /\.(wsdl|xsd|xml|dtd|xsl|xslt)$/i;
@@ -1773,6 +1789,7 @@ function editProject(p, forceNew) {
       const x = $('#x', c).value.trim(), s = $('#s', c).value.trim();
       p.source = x || s; p.name = $('#n', c).value.trim() || (x ? 'Pasted WSDL' : s.split(/[\\/]/).pop().replace(/\?.*$/, '')) || 'Project'; p.profileId = $('#pr', c).value;
       if (!p.source) return toast('Enter a WSDL location or paste XML', true);
+      if (!reviewSource(p)) return;
       if (isNew) { p.workspace = curWs(); ws.projects.push(p); } save(); closeModal(); loadModel(p, true);
     };
   });
@@ -1894,7 +1911,7 @@ function mergeImported(res) {
   const notes = res.warnings || [], miss = res.secretsMissing || [];
   if (!notes.length && !miss.length && !(res.envs || []).length) return toast(`Imported ${added.map(p => p.name).join(', ')}: ${plural(reqs, 'request')}, ${plural(suites, 'suite')}`);
   modal(`<h3>Imported ${esc(added.map(p => p.name).join(', '))}</h3>
-    <p>${plural(reqs, 'request')}, ${plural(suites, 'test suite')}${(res.envs || []).length ? `, and environment <b>${esc(ws.envs[ws.envs.length - 1].name)}</b> with the project's properties (pick it in the Environment menu to use them)` : ''}.</p>
+    <p>${esc(plural(reqs, 'request'))}, ${esc(plural(suites, 'test suite'))}${(res.envs || []).length ? `, and environment <b>${esc(ws.envs[ws.envs.length - 1].name)}</b> with the project's properties (pick it in the Environment menu to use them)` : ''}.</p>
     ${miss.length ? secretsNote(miss).replace('Left out', 'Not in the file') : ''}
     ${notes.length ? `<div class="section">Not imported or changed</div><ul class="muted" style="margin:0;padding-left:18px">${notes.map(w => `<li>${esc(w)}</li>`).join('')}</ul>` : ''}
     <div class="row"><button id="imOk" class="primary">Done</button></div>`, c => { $('#imOk', c).onclick = closeModal; });
@@ -1955,7 +1972,7 @@ function editProfiles(opts = {}) {
    <p class="muted" style="margin-top:-6px">A connection profile holds the client certificate, trusted CAs, proxy and timeout. Pick one per project, or per request next to its URL.</p>
    <div class="row-inline" style="margin-bottom:var(--s4)"><select id="sel" style="flex:1" aria-label="Profile"></select><button id="new">${icon('plus')} New profile</button><button id="del" class="danger ghost">Delete</button></div>
    <div id="form"></div><div class="row"><button id="close" class="primary">Done</button></div>`, c => {
-    const sel = $('#sel', c); sel.innerHTML = ws.profiles.map(x => `<option value="${x.id}" ${cur && x.id === cur.id ? 'selected' : ''}>${esc(x.name)}</option>`).join('') || '<option>(no profiles)</option>';
+    const sel = $('#sel', c); sel.innerHTML = ws.profiles.map(x => `<option value="${esc(x.id)}" ${cur && x.id === cur.id ? 'selected' : ''}>${esc(x.name)}</option>`).join('') || '<option>(no profiles)</option>';
     sel.onchange = () => { cur = ws.profiles.find(x => x.id === sel.value); draw(); };
     $('#new', c).onclick = () => { cur = { id: uid(), name: 'Profile ' + (ws.profiles.length + 1), tls: { minVersion: '1.2' }, proxy: '', timeoutSec: 60 }; ws.profiles.push(cur); save(); draw(); };
     $('#del', c).onclick = () => { if (!cur || !confirm('Delete this profile?')) return; ws.profiles = ws.profiles.filter(x => x !== cur); ws.projects.forEach(p => { if (p.profileId === cur.id) p.profileId = ''; }); cur = ws.profiles[0] || null; save(); draw(); };
@@ -2073,7 +2090,7 @@ function editEnvs() {
     modal(`<h3>Environments &amp; variables</h3><div style="display:flex;gap:8px;margin-bottom:10px"><select id="sel" style="flex:1"></select><input id="nm" style="flex:1" placeholder="name"><button id="new">+ New</button><button id="del" class="danger">Delete</button></div>
       ${ws.workspaces.length > 1 ? '<label class="check" style="margin-bottom:10px"><input type="checkbox" id="shr"> Shared by all workspaces</label>' : ''}<div id="kv"></div><p class="muted">Use <code>\${name}</code> in endpoints, bodies, headers, credentials and file paths. Built-ins: <code>\${=uuid}</code> <code>\${=now}</code> <code>\${=date}</code> <code>\${=epoch}</code></p>
       <div class="row"><button id="close" class="primary">Done</button></div>`, c => {
-      const sel = $('#sel', c); sel.innerHTML = envs.map(e => `<option value="${e.id}" ${e.id === env.id ? 'selected' : ''}>${esc(e.name)}</option>`).join('');
+      const sel = $('#sel', c); sel.innerHTML = envs.map(e => `<option value="${esc(e.id)}" ${e.id === env.id ? 'selected' : ''}>${esc(e.name)}</option>`).join('');
       const shr = $('#shr', c); if (shr) { shr.checked = !env.workspace; shr.onchange = () => { if (shr.checked) delete env.workspace; else env.workspace = curWs(); save(); }; }
       sel.onchange = () => { ws.activeEnv = sel.value; save(); renderEnvSel(); draw(); };
       $('#nm', c).value = env.name; $('#nm', c).oninput = e => { env.name = e.target.value; sel.selectedOptions[0].textContent = env.name; save(); renderEnvSel(); };
@@ -2090,7 +2107,7 @@ function editEnvs() {
 function renderEnvSel() {
   const envs = visEnvs();
   if (!envs.find(e => e.id === ws.activeEnv) && envs[0]) ws.activeEnv = envs[0].id;
-  $('#envSel').innerHTML = envs.map(e => `<option value="${e.id}" ${e.id === ws.activeEnv ? 'selected' : ''}>${esc(e.name)}</option>`).join('');
+  $('#envSel').innerHTML = envs.map(e => `<option value="${esc(e.id)}" ${e.id === ws.activeEnv ? 'selected' : ''}>${esc(e.name)}</option>`).join('');
   const cur = envs.find(e => e.id === ws.activeEnv) || envs[0];
   $('#cfgEnv').textContent = cur ? cur.name : '';
 }
@@ -2111,7 +2128,7 @@ function tabExists(id) {
 function renderWsSel() {
   const bar = $('#wsBar'); if (!bar) return;
   const sel = $('#wsSel');
-  sel.innerHTML = ws.workspaces.map(w => `<option value="${w.id}" ${w.id === curWs() ? 'selected' : ''}>${esc(w.name)} (${ws.projects.filter(p => (p.workspace || 'default') === w.id).length})</option>`).join('') + '<option value="+">＋ New workspace…</option>';
+  sel.innerHTML = ws.workspaces.map(w => `<option value="${esc(w.id)}" ${w.id === curWs() ? 'selected' : ''}>${esc(w.name)} (${ws.projects.filter(p => (p.workspace || 'default') === w.id).length})</option>`).join('') + '<option value="+">＋ New workspace…</option>';
 }
 function switchWs(id) {
   if (id === curWs()) return;
@@ -2161,7 +2178,7 @@ function moveProject(p) {
   modal(`<h3>Move “${esc(p.name)}”</h3><div class="grid2">${field('To workspace', '<select id="to"></select>')}</div>
     <p class="muted">Its requests, test suites and mock go with it. Environments stay where they are.</p>
     <div class="row"><button id="cancel">Cancel</button><button id="ok" class="primary">Move</button></div>`, c => {
-    $('#to', c).innerHTML = ws.workspaces.filter(w => w.id !== (p.workspace || 'default')).map(w => `<option value="${w.id}">${esc(w.name)}</option>`).join('');
+    $('#to', c).innerHTML = ws.workspaces.filter(w => w.id !== (p.workspace || 'default')).map(w => `<option value="${esc(w.id)}">${esc(w.name)}</option>`).join('');
     $('#cancel', c).onclick = closeModal;
     $('#ok', c).onclick = () => {
       p.workspace = $('#to', c).value;
@@ -2238,7 +2255,7 @@ async function showHistory(requestId) {
     if (st.scope === 'request' && requestId) qs.set('request', requestId);
     if (st.q) qs.set('q', st.q);
     const h = await api('history?' + qs);
-    $('#hl', c).innerHTML = h.map(x => `<div class="hrow" data-id="${x.id}" tabindex="0">
+    $('#hl', c).innerHTML = h.map(x => `<div class="hrow" data-id="${esc(x.id)}" tabindex="0">
       <span class="muted">${esc(hFmt(x))}</span>${hPill(x)}<span class="muted">${x.error ? '' : x.durationMs + ' ms'}</span>
       <span class="hname">${esc(x.requestName || '(unsaved)')}${x.fault ? ' <span class="badge" style="color:var(--bad)">fault</span>' : ''}</span>
       <span class="muted hep" title="${esc(x.error || x.endpoint)}">${esc(x.error || x.endpoint)}</span></div>`).join('') ||

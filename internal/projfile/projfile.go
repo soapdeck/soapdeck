@@ -50,8 +50,10 @@ func secretHeaderValue(m map[string]any) bool {
 	return k != "" && v != "" && secrets.IsSecretHeader(k) && !strings.Contains(v, "${")
 }
 
-// transient fields are UI state that does not belong in a shared file.
-var transient = []string{"loadError", "file"}
+// transient fields are local state that does not belong in a shared file. They are dropped on export and
+// ignored on import: "file" is the folder SoapDeck writes the project to, so a file must never choose it, and
+// "sourceReview" is set by SoapDeck itself (see NeedsSourceReview).
+var transient = []string{"loadError", "file", "sourceReview"}
 
 func clone(v any) any {
 	b, _ := json.Marshal(v)
@@ -253,6 +255,57 @@ func slug(s string) string {
 	return s
 }
 
+// inside returns the path of rel (slash-separated) below a project folder. Project folders come from other
+// people through git, which can carry symbolic links, so anything on the way that is not a plain file or
+// folder is refused: following it could read or overwrite files elsewhere on this computer.
+func inside(dir, rel string) (string, error) {
+	clean := path.Clean("/" + filepath.ToSlash(rel))[1:]
+	if !filepath.IsLocal(filepath.FromSlash(clean)) {
+		return "", fmt.Errorf("unsafe file name %q", rel)
+	}
+	p := dir
+	for _, part := range strings.Split(clean, "/") {
+		p = filepath.Join(p, part)
+		st, err := os.Lstat(p)
+		if errors.Is(err, os.ErrNotExist) {
+			break // nothing there yet, so nothing below it either
+		}
+		if err != nil {
+			return "", err
+		}
+		if !st.IsDir() && !st.Mode().IsRegular() {
+			return "", fmt.Errorf("%s is a link or a special file, which SoapDeck does not follow in project folders", p)
+		}
+	}
+	return filepath.Join(dir, filepath.FromSlash(clean)), nil
+}
+
+// readPart reads a request body or script that a manifest refers to. Only the files WriteDir makes are allowed
+// (requests/*.xml, scripts/*.js), not for example .git/config, which can hold credentials.
+func readPart(dir, rel, sub, ext string) ([]byte, error) {
+	clean := path.Clean("/" + filepath.ToSlash(rel))[1:]
+	if path.Dir(clean) != sub || path.Ext(clean) != ext {
+		return nil, fmt.Errorf("%q is not a %s/*%s file", rel, sub, ext)
+	}
+	return readInside(dir, clean)
+}
+
+func readInside(dir, rel string) ([]byte, error) {
+	p, err := inside(dir, rel)
+	if err != nil {
+		return nil, err
+	}
+	return os.ReadFile(p)
+}
+
+func writeInside(dir, rel string, b []byte) error {
+	p, err := inside(dir, rel)
+	if err != nil {
+		return err
+	}
+	return writeIfChanged(p, b)
+}
+
 // writeIfChanged avoids touching files whose content is the same, so editors and git see no change.
 func writeIfChanged(p string, b []byte) error {
 	if old, err := os.ReadFile(p); err == nil && bytes.Equal(old, b) {
@@ -269,6 +322,11 @@ func writeIfChanged(p string, b []byte) error {
 func WriteDir(dir string, m *Manifest) error {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
+	}
+	for _, rel := range []string{ManifestName, "requests", "scripts", "wsdl"} { // refuse links before changing anything
+		if _, err := inside(dir, rel); err != nil {
+			return err
+		}
 	}
 	out := *m
 	out.Project = cloneMap(m.Project)
@@ -295,16 +353,12 @@ func WriteDir(dir string, m *Manifest) error {
 		if !strings.HasSuffix(body, "\n") {
 			body += "\n"
 		}
-		if err := writeIfChanged(filepath.Join(dir, filepath.FromSlash(name)), []byte(body)); err != nil {
+		if err := writeInside(dir, name, []byte(body)); err != nil {
 			return err
 		}
 	}
 	for rel, text := range m.Files {
-		clean := path.Clean("/" + rel)[1:]
-		if clean == "" || strings.HasPrefix(clean, "..") {
-			return fmt.Errorf("unsafe file name %q", rel)
-		}
-		if err := writeIfChanged(filepath.Join(dir, filepath.FromSlash(clean)), []byte(text)); err != nil {
+		if err := writeInside(dir, rel, []byte(text)); err != nil {
 			return err
 		}
 	}
@@ -320,7 +374,7 @@ func WriteDir(dir string, m *Manifest) error {
 		if !strings.HasSuffix(code, "\n") {
 			code += "\n"
 		}
-		return writeIfChanged(filepath.Join(dir, filepath.FromSlash(name)), []byte(code))
+		return writeInside(dir, name, []byte(code))
 	}); err != nil {
 		return err
 	}
@@ -333,7 +387,7 @@ func WriteDir(dir string, m *Manifest) error {
 			}
 		}
 	}
-	return writeIfChanged(filepath.Join(dir, ManifestName), marshal(&out))
+	return writeInside(dir, ManifestName, marshal(&out))
 }
 
 // Read loads a project folder (or its soapdeck.json) or a bundle file. For a folder, request bodies are read
@@ -350,7 +404,12 @@ func Read(p string) (*Manifest, error) {
 	} else if filepath.Base(p) == ManifestName {
 		dir = filepath.Dir(p)
 	}
-	b, err := os.ReadFile(file)
+	var b []byte
+	if dir != "" {
+		b, err = readInside(dir, ManifestName)
+	} else {
+		b, err = os.ReadFile(file)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -368,8 +427,7 @@ func Read(p string) (*Manifest, error) {
 			continue
 		}
 		if bf := str(rm, "bodyFile"); bf != "" {
-			clean := path.Clean("/" + bf)[1:]
-			body, err := os.ReadFile(filepath.Join(abs, filepath.FromSlash(clean)))
+			body, err := readPart(abs, bf, "requests", ".xml")
 			if err != nil {
 				return nil, fmt.Errorf("request %q: %w", str(rm, "name"), err)
 			}
@@ -378,8 +436,7 @@ func Read(p string) (*Manifest, error) {
 		}
 	}
 	if err := forEachScriptFile(m.Project, func(owner map[string]any, key, file string) error {
-		clean := path.Clean("/" + file)[1:]
-		code, err := os.ReadFile(filepath.Join(abs, filepath.FromSlash(clean)))
+		code, err := readPart(abs, file, "scripts", ".js")
 		if err != nil {
 			return fmt.Errorf("script %s: %w", file, err)
 		}
@@ -395,7 +452,7 @@ func Read(p string) (*Manifest, error) {
 	return m, nil
 }
 
-// Parse decodes a manifest or bundle and checks it is one.
+// Parse decodes a manifest or bundle and checks it is one. Fields that only SoapDeck itself may set are dropped.
 func Parse(b []byte) (*Manifest, error) {
 	var m Manifest
 	if err := json.Unmarshal(b, &m); err != nil {
@@ -410,22 +467,44 @@ func Parse(b []byte) (*Manifest, error) {
 	if m.Project == nil {
 		return nil, errors.New("project file has no project")
 	}
+	for _, k := range transient {
+		delete(m.Project, k)
+	}
+	// Go decodes JSON names in any letter case, the UI only the exact one: "Source" would be used by one and not
+	// seen by the other, so other spellings of the fields that are checked are dropped
+	for k := range m.Project {
+		for _, name := range append([]string{"source", "remoteSource"}, transient...) {
+			if k != name && strings.EqualFold(k, name) {
+				delete(m.Project, k)
+			}
+		}
+	}
 	return &m, nil
+}
+
+// NeedsSourceReview reports whether loading a project's WSDL would fill in ${variables}. The address may come
+// from someone else, and environments hold passwords, so an imported project asks before the first load.
+func NeedsSourceReview(project map[string]any) bool {
+	return strings.Contains(str(project, "source"), "${") || strings.Contains(str(project, "remoteSource"), "${")
 }
 
 // Hash fingerprints a project folder (manifest and request files), to notice changes made outside SoapDeck,
 // for example by a git pull. A missing folder hashes to "".
 func Hash(dir string) string {
-	b, err := os.ReadFile(filepath.Join(dir, ManifestName))
+	b, err := readInside(dir, ManifestName)
 	if err != nil {
 		return ""
 	}
 	h := sha256.New()
 	h.Write(b)
 	for _, sub := range []string{"requests", "scripts"} {
-		if ents, err := os.ReadDir(filepath.Join(dir, sub)); err == nil {
+		p, err := inside(dir, sub)
+		if err != nil {
+			continue // a link: not read, so the folder counts as changed
+		}
+		if ents, err := os.ReadDir(p); err == nil {
 			for _, e := range ents { // ReadDir sorts by name
-				if c, err := os.ReadFile(filepath.Join(dir, sub, e.Name())); err == nil {
+				if c, err := readInside(dir, sub+"/"+e.Name()); err == nil {
 					h.Write([]byte(sub + "/" + e.Name()))
 					h.Write(c)
 				}
