@@ -18,7 +18,7 @@ func runMCP(args []string) int {
 	allowSend := fs.Bool("allow-send", false, "let the agent send requests and run test suites (default: read only)")
 	var projects, hosts multiFlag
 	fs.Var(&projects, "project", "also serve this project folder or .soapdeck.json file (repeatable)")
-	fs.Var(&hosts, "allow-host", "with -allow-send, only send to this host; wildcards like *.example.com (repeatable)")
+	fs.Var(&hosts, "allow-host", "only send to this host, and only load WSDLs that the agent asks for from there; wildcards like *.example.com (repeatable)")
 	fs.Usage = func() {
 		fmt.Fprint(os.Stderr, "usage: soapdeck mcp [flags]\n\nRuns a Model Context Protocol server on stdin/stdout. Add it to an MCP client, for example:\n  claude mcp add soapdeck -- soapdeck mcp\n  claude mcp add soapdeck -- soapdeck mcp -allow-send -allow-host \"*.staging.example.com\"\n\n")
 		fs.PrintDefaults()
@@ -37,10 +37,6 @@ func runMCP(args []string) int {
 			base = "."
 		}
 		dir = filepath.Join(base, "soapdeck")
-	}
-	if len(hosts) > 0 && !*allowSend {
-		fmt.Fprintln(os.Stderr, "error: -allow-host needs -allow-send")
-		return 2
 	}
 	s, err := mcp.New(mcp.Config{DataDir: dir, Projects: projects, AllowSend: *allowSend, AllowHosts: hosts, Version: version})
 	if err != nil {

@@ -99,9 +99,11 @@ claude mcp add soapdeck -- soapdeck mcp
 claude mcp add soapdeck -- soapdeck mcp -allow-send -allow-host "*.staging.example.com"
 ```
 - **Read-only by default:** `list_projects`, `list_operations`, `describe_operation` (with a sample envelope to fill in), `list_requests`, `get_request`, `load_wsdl`, `search_history`, `get_history_entry`, `list_codegen_languages`, `generate_code`.
-- **With `-allow-send`:** also `send_request`, `send_raw` and `run_suite`. `-allow-host` (repeatable, wildcards allowed) limits where requests may go. Sends are recorded in the history, marked "via MCP".
+- **With `-allow-send`:** also `send_request`, `send_raw` and `run_suite`. Set `-allow-host` too: without it the agent chooses where requests go, with your variables filled in. Sends are recorded in the history, marked "via MCP".
 - It reads the same database as the UI, fresh on every call, so projects you edit in the UI show up at once. `-project <folder>` adds a project folder or `.soapdeck.json` file; `-data none` uses only those.
-- What the agent never sees: passwords, tokens and private keys, environment variable *values* (only their names), and inline UsernameToken passwords in envelopes. It passes `vars` to fill `${placeholders}`.
+- **`-allow-host`** (repeatable, wildcards allowed) limits where requests may go, and what `load_wsdl` may fetch, including imports and redirects. It works on a read-only server too.
+- **What the agent never sees:** passwords, tokens and private keys, environment variable *values* (only their names), and inline UsernameToken passwords in envelopes. It passes `vars` to fill `${placeholders}`. When a stored value comes back in a response, an error or the history, the agent sees `${name}` or `(hidden)` in its place.
+- **What stays readable:** values under four characters, true/false, numbers of up to five digits (unless the variable is named like a password or PIN), and web addresses without a login or query. Older history can also hold values you have changed or deleted since. SoapDeck hides those only in elements and headers named like a password, token or key.
 
 ## Load tests
 

@@ -3,10 +3,13 @@ package mcp
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"net/http"
 	"net/url"
 	"path"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -123,8 +126,9 @@ type extra struct { // fields of the UI's workspace that the typed model does no
 }
 
 type view struct {
-	ws *suite.Workspace
-	ex extra
+	ws     *suite.Workspace
+	ex     extra
+	redact *redactor
 }
 
 func (v *view) source(p *suite.Project) (src string, raw bool, file string) {
@@ -159,6 +163,8 @@ func (s *Server) load() (*view, error) {
 		}
 		_ = json.Unmarshal(b, &top)
 	}
+	var stored vault // filled before merging: the history can hold secrets of a project that a folder replaces
+	stored.add(top)
 	for _, p := range s.cfg.Projects {
 		b, err := projfile.WorkspaceJSON(p)
 		if err != nil {
@@ -166,6 +172,7 @@ func (s *Server) load() (*view, error) {
 		}
 		var add map[string]any
 		_ = json.Unmarshal(b, &add)
+		stored.add(add)
 		for _, x := range asList(add["projects"]) {
 			markUnreviewed(x, top)
 		}
@@ -178,6 +185,7 @@ func (s *Server) load() (*view, error) {
 		return nil, err
 	}
 	_ = json.Unmarshal(b, &v.ex)
+	v.redact = stored.redactor(v.ws.ActiveEnv)
 	return v, nil
 }
 
@@ -242,7 +250,7 @@ func (v *view) project(name string) (*suite.Project, error) {
 			return &v.ws.Projects[i], nil
 		}
 	}
-	return nil, fmt.Errorf("no project %q; there are: %s", name, v.projectNames())
+	return nil, unknown("no project %q; there are: %s", name, v.projectNames())
 }
 
 func (v *view) projectNames() string {
@@ -271,7 +279,7 @@ func request(p *suite.Project, name string) (*suite.SavedRequest, error) {
 	for _, r := range p.Requests {
 		n = append(n, fmt.Sprintf("%q", r.Name))
 	}
-	return nil, fmt.Errorf("no request %q in %q; there are: %s", name, p.Name, strings.Join(n, ", "))
+	return nil, unknown("no request %q in %q; there are: %s", name, p.Name, strings.Join(n, ", "))
 }
 
 func (v *view) profile(name string) *suite.Profile {
@@ -286,7 +294,7 @@ func (v *view) profile(name string) *suite.Profile {
 func (v *view) envVars(name string) (map[string]string, error) {
 	e := v.ws.Env(name)
 	if e == nil && name != "" {
-		return nil, fmt.Errorf("no environment %q", name)
+		return nil, unknown("no environment %q", name)
 	}
 	if e == nil {
 		return map[string]string{}, nil
@@ -319,7 +327,7 @@ func (s *Server) listProjects(ctx context.Context, a map[string]any) (any, error
 		if strings.HasPrefix(strings.TrimSpace(src), "<") {
 			src = "(pasted WSDL)"
 		}
-		x := proj{ID: p.ID, Name: p.Name, Workspace: v.ws.WorkspaceName(p), WSDL: src, Folder: file, Requests: len(p.Requests), WithoutWSDL: raw}
+		x := proj{ID: p.ID, Name: p.Name, Workspace: v.ws.WorkspaceName(p), WSDL: v.redact.text(src), Folder: file, Requests: len(p.Requests), WithoutWSDL: raw}
 		if pr := v.profile(p.ProfileID); pr != nil && p.ProfileID != "" {
 			x.Profile = pr.Name
 		}
@@ -344,10 +352,10 @@ func (s *Server) listProjects(ctx context.Context, a map[string]any) (any, error
 	return map[string]any{"projects": ps, "environments": envs, "connectionProfiles": profiles}, nil
 }
 
-func (s *Server) definitions(v *view, p *suite.Project, source string, prof *suite.Profile, envName string) (*wsdl.Definitions, error) {
-	vars, _ := v.envVars(envName)
-	src := suite.Substitute(source, vars)
-	key := src
+// definitions loads a WSDL. forAgent says that the agent chose the address: then -allow-host applies to everything
+// that is fetched for it.
+func (s *Server) definitions(src string, prof *suite.Profile, forAgent bool) (*wsdl.Definitions, error) {
+	key := fmt.Sprint(forAgent, "\x00", src)
 	tlsCfg, proxy := soapclient.TLSConfig{}, ""
 	if prof != nil {
 		tlsCfg, proxy = prof.TLS, prof.Proxy
@@ -363,7 +371,13 @@ func (s *Server) definitions(v *view, p *suite.Project, source string, prof *sui
 	if err != nil {
 		return nil, err
 	}
+	if forAgent {
+		c.Transport = allowedHosts{s, c.Transport}
+	}
 	d, err = wsdl.Load(src, c)
+	if err != nil && forAgent {
+		return nil, ownWords{err}
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -371,6 +385,19 @@ func (s *Server) definitions(v *view, p *suite.Project, source string, prof *sui
 	s.defs[key] = d
 	s.mu.Unlock()
 	return d, nil
+}
+
+// allowedHosts refuses requests to hosts outside -allow-host, also after a redirect.
+type allowedHosts struct {
+	s    *Server
+	next http.RoundTripper
+}
+
+func (a allowedHosts) RoundTrip(r *http.Request) (*http.Response, error) {
+	if err := a.s.checkHost(r.URL.String()); err != nil {
+		return nil, err
+	}
+	return a.next.RoundTrip(r)
 }
 
 func (s *Server) projectDefs(v *view, p *suite.Project) (*wsdl.Definitions, error) {
@@ -381,10 +408,13 @@ func (s *Server) projectDefs(v *view, p *suite.Project) (*wsdl.Definitions, erro
 	if p.SourceReview {
 		return nil, suite.ErrSourceReview
 	}
-	return s.definitions(v, p, src, v.profile(p.ProfileID), "")
+	vars, _ := v.envVars("")
+	return s.definitions(suite.Substitute(src, vars), v.profile(p.ProfileID), false)
 }
 
-func summary(d *wsdl.Definitions) any {
+// summary lists services and operations. text takes stored values out: servers often repeat the address they were asked
+// at, with its query, in the WSDL.
+func summary(d *wsdl.Definitions, text func(string) string) any {
 	type op struct {
 		Name          string `json:"name"`
 		Action        string `json:"soapAction,omitempty"`
@@ -406,15 +436,19 @@ func summary(d *wsdl.Definitions) any {
 	for _, s := range d.Services {
 		sv := svc{Name: s.Name}
 		for _, p := range s.Ports {
-			pt := port{Name: p.Name, SOAPVersion: p.SOAPVersion, Address: p.Address, Addressing: p.Addressing}
+			pt := port{Name: p.Name, SOAPVersion: p.SOAPVersion, Address: text(p.Address), Addressing: p.Addressing}
 			for _, o := range p.Operations {
-				pt.Operations = append(pt.Operations, op{o.Name, o.Action, o.OneWay, o.Documentation})
+				pt.Operations = append(pt.Operations, op{o.Name, o.Action, o.OneWay, text(o.Documentation)})
 			}
 			sv.Ports = append(sv.Ports, pt)
 		}
 		out = append(out, sv)
 	}
-	return map[string]any{"name": d.Name, "wsdlVersion": d.Version, "services": out, "warnings": d.Warnings}
+	var warnings []string
+	for _, w := range d.Warnings {
+		warnings = append(warnings, text(w))
+	}
+	return map[string]any{"name": d.Name, "wsdlVersion": d.Version, "services": out, "warnings": warnings}
 }
 
 func (s *Server) listOperations(ctx context.Context, a map[string]any) (any, error) {
@@ -430,7 +464,7 @@ func (s *Server) listOperations(ctx context.Context, a map[string]any) (any, err
 	if err != nil {
 		return nil, err
 	}
-	return summary(d), nil
+	return summary(d, v.redact.text), nil
 }
 
 func (s *Server) loadWSDL(ctx context.Context, a map[string]any) (any, error) {
@@ -441,14 +475,18 @@ func (s *Server) loadWSDL(ctx context.Context, a map[string]any) (any, error) {
 	var prof *suite.Profile
 	if n := argStr(a, "profile"); n != "" {
 		if prof = v.profile(n); prof == nil {
-			return nil, fmt.Errorf("no connection profile %q", n)
+			return nil, unknown("no connection profile %q", n)
 		}
 	}
-	d, err := s.definitions(v, nil, argStr(a, "source"), prof, "")
+	src := argStr(a, "source")
+	if strings.Contains(src, "${") { // filling them in would send their values wherever the agent says
+		return nil, unknown("load_wsdl does not fill in variables: give the address itself, or use list_operations for a saved project")
+	}
+	d, err := s.definitions(src, prof, true)
 	if err != nil {
 		return nil, err
 	}
-	return summary(d), nil
+	return summary(d, func(s string) string { return s }), nil
 }
 
 func (s *Server) describeOperation(ctx context.Context, a map[string]any) (any, error) {
@@ -483,14 +521,14 @@ func (s *Server) describeOperation(ctx context.Context, a map[string]any) (any, 
 					}
 				}
 				matches = append(matches, map[string]any{"service": sv.Name, "port": pt.Name, "operation": o.Name,
-					"soapAction": o.Action, "soapVersion": pt.SOAPVersion, "endpoint": pt.Address, "wsAddressing": pt.Addressing,
-					"oneWay": o.OneWay, "documentation": o.Documentation, "faults": o.Faults,
-					"sampleRequest": o.Request, "sampleResponse": o.Response, "savedRequests": saved})
+					"soapAction": o.Action, "soapVersion": pt.SOAPVersion, "endpoint": v.redact.text(pt.Address), "wsAddressing": pt.Addressing,
+					"oneWay": o.OneWay, "documentation": v.redact.text(o.Documentation), "faults": o.Faults,
+					"sampleRequest": v.redact.text(o.Request), "sampleResponse": v.redact.text(o.Response), "savedRequests": saved})
 			}
 		}
 	}
 	if len(matches) == 0 {
-		return nil, fmt.Errorf("no operation %q in %q: use list_operations", opName, p.Name)
+		return nil, unknown("no operation %q in %q: use list_operations", opName, p.Name)
 	}
 	return matches, nil
 }
@@ -531,13 +569,11 @@ func (s *Server) listRequests(ctx context.Context, a map[string]any) (any, error
 	var out []map[string]any
 	for i := range p.Requests {
 		r := &p.Requests[i]
-		out = append(out, map[string]any{"name": r.Name, "id": r.ID, "operation": v.opKey(p, r), "endpoint": r.Endpoint,
+		out = append(out, map[string]any{"name": r.Name, "id": r.ID, "operation": v.opKey(p, r), "endpoint": v.redact.text(r.Endpoint),
 			"soapVersion": r.SOAPVersion, "security": secSummary(r), "assertions": len(r.Assertions)})
 	}
 	return out, nil
 }
-
-var secretHeader = regexp.MustCompile(`(?i)^(authorization|proxy-authorization|cookie|x-api-key|api-key)$`)
 
 func (s *Server) getRequest(ctx context.Context, a map[string]any) (any, error) {
 	v, err := s.load()
@@ -554,14 +590,14 @@ func (s *Server) getRequest(ctx context.Context, a map[string]any) (any, error) 
 	}
 	headers := map[string]string{}
 	for _, h := range r.Headers {
-		if secretHeader.MatchString(h.K) && !strings.Contains(h.V, "${") {
-			headers[h.K] = "(hidden)"
-		} else {
-			headers[h.K] = h.V
-		}
+		headers[h.K] = v.redact.header(h.K, h.V)
 	}
-	return map[string]any{"name": r.Name, "id": r.ID, "operation": v.opKey(p, r), "endpoint": r.Endpoint, "soapAction": r.Action,
-		"soapVersion": r.SOAPVersion, "headers": headers, "security": secSummary(r), "assertions": r.Assertions, "body": scrubXML(r.Body)}, nil
+	checks := append([]suite.Assertion(nil), r.Assertions...)
+	for i := range checks {
+		checks[i].Value, checks[i].Expected = v.redact.text(checks[i].Value), v.redact.text(checks[i].Expected)
+	}
+	return map[string]any{"name": r.Name, "id": r.ID, "operation": v.opKey(p, r), "endpoint": v.redact.text(r.Endpoint), "soapAction": v.redact.text(r.Action),
+		"soapVersion": r.SOAPVersion, "headers": headers, "security": secSummary(r), "assertions": checks, "body": scrubXML(v.redact.text(r.Body))}, nil
 }
 
 func (s *Server) generateCode(ctx context.Context, a map[string]any) (any, error) {
@@ -578,14 +614,29 @@ func (s *Server) generateCode(ctx context.Context, a map[string]any) (any, error
 		return nil, err
 	}
 	req := v.ws.BuildRequest(p, r)
+	// the parts are cleaned, not the finished code: that also holds the agent's own words (its template variables)
+	for _, f := range []*string{&req.Endpoint, &req.Action, &req.Proxy, &req.Body} {
+		*f = v.redact.text(*f)
+	}
 	req.Body = scrubXML(req.Body)
+	for k, h := range req.Headers {
+		req.Headers[k] = v.redact.header(k, h)
+	}
 	src, _, _ := v.source(p)
+	src = v.redact.text(src)
 	if strings.HasPrefix(strings.TrimSpace(src), "<") {
 		src = ""
 	}
 	in := codegen.Input{Request: req, Lang: argStr(a, "lang"), WSDL: src, Variables: argVars(map[string]any{"vars": a["variables"]})}
 	if key := strings.SplitN(v.opKey(p, r), "/", 3); len(key) == 3 {
 		in.Service, in.Port, in.Operation = key[0], key[1], key[2]
+	}
+	langs, err := s.db.Languages()
+	if err != nil {
+		return nil, err
+	}
+	if !slices.ContainsFunc(langs, func(l codegen.Lang) bool { return l.ID == in.Lang }) {
+		return nil, unknown("unknown language %q: use list_codegen_languages", in.Lang)
 	}
 	return s.db.Generate(in)
 }
@@ -594,15 +645,16 @@ func (s *Server) searchHistory(ctx context.Context, a map[string]any) (any, erro
 	if s.db == nil {
 		return nil, fmt.Errorf("no history: this server was started without SoapDeck's data folder")
 	}
-	q := store.Query{Text: argStr(a, "text"), Limit: 20}
-	if n, ok := a["limit"].(float64); ok && n > 0 {
-		q.Limit = min(int(n), 200)
+	v, err := s.load()
+	if err != nil {
+		return nil, err
 	}
+	limit := 20
+	if n, ok := a["limit"].(float64); ok && n > 0 {
+		limit = min(int(n), 200)
+	}
+	q := store.Query{Text: argStr(a, "text"), Limit: limit}
 	if argStr(a, "project") != "" {
-		v, err := s.load()
-		if err != nil {
-			return nil, err
-		}
 		p, err := v.project(argStr(a, "project"))
 		if err != nil {
 			return nil, err
@@ -616,27 +668,60 @@ func (s *Server) searchHistory(ctx context.Context, a map[string]any) (any, erro
 			q.RequestID = r.ID
 		}
 	}
-	es, err := s.db.ListHistory(q)
+	out := []map[string]any{}
+	for {
+		es, err := s.db.ListHistory(q)
+		if err != nil {
+			return nil, err
+		}
+		for _, e := range es {
+			e.Endpoint, e.Action, e.Error = v.redact.text(e.Endpoint), v.redact.text(e.Action), v.redact.text(e.Error)
+			if ok, err := s.shows(v, e, q.Text); err != nil {
+				return nil, err
+			} else if !ok {
+				continue
+			}
+			m := map[string]any{"id": e.ID, "time": e.Time, "request": e.RequestName, "endpoint": e.Endpoint, "status": e.Status, "durationMs": e.DurationMs}
+			if e.Fault {
+				m["fault"] = true
+			}
+			if e.Error != "" {
+				m["error"] = e.Error
+			}
+			if out = append(out, m); len(out) == limit {
+				return out, nil
+			}
+		}
+		if len(es) < q.Limit {
+			return out, nil
+		}
+		q.Offset += len(es)
+	}
+}
+
+// shows reports whether text is found in what the agent may see of an entry. A match inside a hidden value must not
+// count, or an agent could find the value out letter by letter.
+func (s *Server) shows(v *view, e store.Entry, text string) (bool, error) {
+	text = strings.ToLower(text)
+	for _, f := range []string{e.RequestName, e.Endpoint, e.Action, e.Error} {
+		if strings.Contains(strings.ToLower(f), text) {
+			return true, nil
+		}
+	}
+	full, err := s.db.GetHistory(e.ID)
 	if err != nil {
-		return nil, err
+		return false, err
 	}
-	var out []map[string]any
-	for _, e := range es {
-		m := map[string]any{"id": e.ID, "time": e.Time, "request": e.RequestName, "endpoint": e.Endpoint, "status": e.Status, "durationMs": e.DurationMs}
-		if e.Fault {
-			m["fault"] = true
-		}
-		if e.Error != "" {
-			m["error"] = e.Error
-		}
-		out = append(out, m)
-	}
-	return out, nil
+	return strings.Contains(strings.ToLower(v.redact.text(full.RespBody)), text), nil
 }
 
 func (s *Server) getHistoryEntry(ctx context.Context, a map[string]any) (any, error) {
 	if s.db == nil {
 		return nil, fmt.Errorf("no history: this server was started without SoapDeck's data folder")
+	}
+	v, err := s.load()
+	if err != nil {
+		return nil, err
 	}
 	id, _ := a["id"].(float64)
 	e, err := s.db.GetHistory(int64(id))
@@ -644,9 +729,16 @@ func (s *Server) getHistoryEntry(ctx context.Context, a map[string]any) (any, er
 		return nil, err
 	}
 	if e == nil {
-		return nil, fmt.Errorf("no history entry %d", int64(id))
+		return nil, unknown("no history entry %d", int64(id))
 	}
-	e.ReqBody, e.RespBody = scrubXML(e.ReqBody), clipText(e.RespBody)
+	e.Endpoint, e.Action, e.Error = v.redact.text(e.Endpoint), v.redact.text(e.Action), v.redact.text(e.Error)
+	e.ReqBody, e.RespBody = clipText(v.redact.sent(e.ReqBody)), v.redact.clip(e.RespBody, maxText)
+	for k, h := range e.ReqHeaders {
+		e.ReqHeaders[k] = v.redact.header(k, h)
+	}
+	for k, h := range e.RespHeaders {
+		e.RespHeaders[k] = v.redact.text(h)
+	}
 	return e, nil
 }
 
@@ -655,7 +747,7 @@ func (s *Server) getHistoryEntry(ctx context.Context, a map[string]any) (any, er
 func (s *Server) checkHost(endpoint string) error {
 	u, err := url.Parse(endpoint)
 	if err != nil || u.Host == "" {
-		return fmt.Errorf("not an endpoint URL: %q", endpoint)
+		return fmt.Errorf("the endpoint is not a web address")
 	}
 	if len(s.cfg.AllowHosts) == 0 {
 		return nil
@@ -666,10 +758,10 @@ func (s *Server) checkHost(endpoint string) error {
 			return nil
 		}
 	}
-	return fmt.Errorf("sending to %s is not allowed: this server only sends to %s", h, strings.Join(s.cfg.AllowHosts, ", "))
+	return fmt.Errorf("this host is not allowed: the server was started for %s only", strings.Join(s.cfg.AllowHosts, ", "))
 }
 
-func (s *Server) do(ctx context.Context, req soapclient.Request, assertions []suite.Assertion, vars map[string]string, meta store.Entry, target *suite.Target) (any, error) {
+func (s *Server) do(ctx context.Context, v *view, req soapclient.Request, assertions []suite.Assertion, vars map[string]string, meta store.Entry, target *suite.Target) (any, error) {
 	if err := s.checkHost(req.Endpoint); err != nil {
 		return nil, err
 	}
@@ -681,6 +773,10 @@ func (s *Server) do(ctx context.Context, req soapclient.Request, assertions []su
 	if err != nil {
 		h.Error = err.Error()
 		s.record(h)
+		var ue *url.Error
+		if errors.As(err, &ue) { // without the address, which has variables filled in
+			err = ue.Err
+		}
 		return nil, fmt.Errorf("send failed: %w", err)
 	}
 	h.Status, h.DurationMs, h.Fault, h.RespHeaders, h.RespBody = resp.Status, resp.DurationMs, resp.Fault != nil, resp.Headers, resp.Body
@@ -688,19 +784,26 @@ func (s *Server) do(ctx context.Context, req soapclient.Request, assertions []su
 	headers := map[string]string{}
 	for k, val := range resp.Headers {
 		if !strings.EqualFold(k, "Set-Cookie") {
-			headers[k] = val
+			headers[k] = v.redact.text(val)
 		}
 	}
 	out := map[string]any{"status": resp.Status, "statusText": resp.StatusText, "durationMs": resp.DurationMs, "headers": headers,
-		"body": clipText(suite.PlainBody(resp))}
+		"body": v.redact.clip(suite.PlainBody(resp), maxText)}
 	if resp.Fault != nil {
-		out["fault"] = resp.Fault
+		f := *resp.Fault
+		f.Code, f.Reason, f.Detail = v.redact.text(f.Code), v.redact.text(f.Reason), v.redact.clip(f.Detail, maxText)
+		out["fault"] = f
 	}
 	if resp.Signature != nil {
 		out["signatureValid"] = resp.Signature.Valid
 	}
 	if len(assertions) > 0 {
-		out["assertions"] = suite.EvalAssertionsFor(assertions, resp, vars, target)
+		results := suite.EvalAssertionsFor(assertions, resp, vars, target)
+		for i := range results {
+			x := &results[i]
+			x.Value, x.Expected, x.Message = v.redact.text(x.Value), v.redact.text(x.Expected), v.redact.text(x.Message)
+		}
+		out["assertions"] = results
 	}
 	return out, nil
 }
@@ -742,7 +845,7 @@ func (s *Server) sendRequest(ctx context.Context, a map[string]any) (any, error)
 			return nil, err
 		}
 	}
-	return s.do(ctx, req, r.Assertions, vars, store.Entry{ProjectID: p.ID, RequestID: r.ID, RequestName: r.Name + " (via MCP)"}, suite.TargetFor(p, r))
+	return s.do(ctx, v, req, r.Assertions, vars, store.Entry{ProjectID: p.ID, RequestID: r.ID, RequestName: r.Name + " (via MCP)"}, suite.TargetFor(p, r))
 }
 
 func (s *Server) sendRaw(ctx context.Context, a map[string]any) (any, error) {
@@ -776,13 +879,13 @@ func (s *Server) sendRaw(ctx context.Context, a map[string]any) (any, error) {
 	if n := argStr(a, "profile"); n != "" {
 		pr := v.profile(n)
 		if pr == nil {
-			return nil, fmt.Errorf("no connection profile %q", n)
+			return nil, unknown("no connection profile %q", n)
 		}
 		tmp.ProfileID = pr.ID
 	}
 	vars := suite.Merge(env, argVars(a))
 	req := suite.ApplyVars(v.ws.BuildRequest(proj, &tmp), vars)
-	return s.do(ctx, req, nil, vars, store.Entry{ProjectID: projectID, RequestName: "Raw request (via MCP)"}, nil)
+	return s.do(ctx, v, req, nil, vars, store.Entry{ProjectID: projectID, RequestName: "Raw request (via MCP)"}, nil)
 }
 
 func (s *Server) runSuite(ctx context.Context, a map[string]any) (any, error) {
@@ -800,7 +903,7 @@ func (s *Server) runSuite(ctx context.Context, a map[string]any) (any, error) {
 		for _, x := range p.Suites {
 			n = append(n, fmt.Sprintf("%q", x.Name))
 		}
-		return nil, fmt.Errorf("no suite %q in %q; there are: %s", argStr(a, "suite"), p.Name, strings.Join(n, ", "))
+		return nil, unknown("no suite %q in %q; there are: %s", argStr(a, "suite"), p.Name, strings.Join(n, ", "))
 	}
 	// every request the suite sends must go to an allowed host
 	for _, c := range su.Cases {
@@ -813,7 +916,7 @@ func (s *Server) runSuite(ctx context.Context, a map[string]any) (any, error) {
 					env, _ := v.envVars(argStr(a, "env"))
 					ep := suite.Substitute(p.Requests[i].Endpoint, suite.Merge(env, argVars(a)))
 					if err := s.checkHost(ep); err != nil && !strings.Contains(ep, "${") {
-						return nil, err
+						return nil, fmt.Errorf("request %q: %w", p.Requests[i].Name, err)
 					}
 				}
 			}
@@ -844,14 +947,14 @@ func (s *Server) runSuite(ctx context.Context, a map[string]any) (any, error) {
 	for _, c := range res.Cases {
 		var steps []step
 		for _, st := range c.Steps {
-			x := step{Name: st.Name, Status: st.Status, HTTP: st.HTTPStatus, Ms: st.DurationMs, Error: st.Error, Fault: st.Fault}
+			x := step{Name: st.Name, Status: st.Status, HTTP: st.HTTPStatus, Ms: st.DurationMs, Error: v.redact.text(st.Error), Fault: v.redact.text(st.Fault)}
 			for _, as := range st.Assertions {
 				if !as.Pass {
-					x.Failed = append(x.Failed, fmt.Sprintf("%s %s: %s", as.Type, as.Value, as.Message))
+					x.Failed = append(x.Failed, v.redact.text(fmt.Sprintf("%s %s: %s", as.Type, as.Value, as.Message)))
 				}
 			}
 			if st.Status == "fail" || st.Status == "error" {
-				x.Response = clipN(st.Response, 4000)
+				x.Response = v.redact.clip(st.Response, 4000)
 			}
 			steps = append(steps, x)
 		}
@@ -869,10 +972,10 @@ var rePassword = regexp.MustCompile(`(?s)(<(?:[\w-]+:)?Password\b[^>]*>)(.*?)(</
 func scrubXML(s string) string {
 	return rePassword.ReplaceAllStringFunc(s, func(m string) string {
 		sub := rePassword.FindStringSubmatch(m)
-		if strings.Contains(sub[2], "${") {
+		if onlyVariable.MatchString(sub[2]) {
 			return m
 		}
-		return sub[1] + "(hidden)" + sub[3]
+		return sub[1] + hidden + sub[3]
 	})
 }
 
