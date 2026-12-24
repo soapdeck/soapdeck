@@ -27,7 +27,7 @@ type Config struct {
 	DataDir    string   // SoapDeck's data folder (the UI's projects and history); "" = none
 	Projects   []string // project folders or .soapdeck.json files, added to (and overriding) the data folder's
 	AllowSend  bool     // send requests and run suites; off by default
-	AllowHosts []string // when set, sends only go to these hosts (patterns like *.example.com)
+	AllowHosts []string // when set, sends and load_wsdl only reach these hosts (patterns like *.example.com)
 	Version    string
 }
 
@@ -192,11 +192,27 @@ func (s *Server) handle(ctx context.Context, m rpcMsg) (rpcResp, bool) {
 			}
 		}
 		out, err := t.run(ctx, args)
+		if err != nil {
+			err = s.redactError(err)
+		}
 		resp.Result = toolResult(out, err)
 	default:
 		resp.Error = &rpcErr{-32601, "method not found: " + m.Method}
 	}
 	return resp, true
+}
+
+// redactError takes stored values out of an error, whichever tool it comes from.
+func (s *Server) redactError(err error) error {
+	var own ownWords
+	if errors.As(err, &own) {
+		return err
+	}
+	v, loadErr := s.load()
+	if loadErr != nil { // without the workspace nothing can be recognised; its own errors name files, not values
+		return loadErr
+	}
+	return errors.New(v.redact.text(err.Error()))
 }
 
 func toolResult(out any, err error) map[string]any {
@@ -219,7 +235,7 @@ func (s *Server) instructions() string {
 	var b strings.Builder
 	b.WriteString("SoapDeck is a SOAP/WSDL client. Start with list_projects, then list_operations or list_requests. ")
 	b.WriteString("describe_operation gives a sample request envelope to fill in. Values like ${name} are variables that SoapDeck fills from the active environment when sending; pass vars to override them. ")
-	b.WriteString("Passwords, tokens and private keys are never shown; SoapDeck applies them itself. ")
+	b.WriteString("Passwords, tokens and private keys are never shown; SoapDeck applies them itself. In results, ${name} and (hidden) also stand where SoapDeck took out a stored value. ")
 	if s.cfg.AllowSend {
 		b.WriteString("Sending is allowed (send_request, send_raw, run_suite)")
 		if len(s.cfg.AllowHosts) > 0 {
