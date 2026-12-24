@@ -301,3 +301,51 @@ func TestSocketOwner(t *testing.T) {
 		}
 	}
 }
+
+// The history keeps no passwords, and "Restore" must neither bring the value of a variable into the saved request nor
+// lose the password that is typed there.
+func TestHistoryKeepsVariablesInsteadOfPasswords(t *testing.T) {
+	var got string
+	soap := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		got = string(b) + r.Header.Get("X-Api-Key")
+		w.Header().Set("Content-Type", "text/xml")
+		io.WriteString(w, "<ok/>")
+	}))
+	defer soap.Close()
+	s, err := New(t.TempDir(), "tok")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { s.Close() })
+	h := s.Handler()
+	const token = `<UsernameToken><Password>typed-SECRET</Password></UsernameToken>`
+	body := `<a>` + token + `<pin>${password}</pin><city>${city}</city></a>`
+	ws := map[string]any{"projects": []any{map[string]any{"id": "p", "name": "P", "requests": []any{map[string]any{"id": "r", "name": "R", "body": body, "endpoint": soap.URL}}}}}
+	if c := pcall(t, h, "PUT", "/api/workspace", ws, nil); c != 200 {
+		t.Fatal(c)
+	}
+	in := map[string]any{"request": map[string]any{"endpoint": soap.URL, "body": body, "headers": map[string]string{"X-Api-Key": "${apiKey}"}},
+		"vars": map[string]string{"password": "var-SECRET", "apiKey": "key-SECRET", "city": "Ljubljana"}, "meta": map[string]any{"projectId": "p", "requestId": "r", "name": "R"}, "history": map[string]any{"enabled": true}}
+	if c := pcall(t, h, "POST", "/api/send", in, nil); c != 200 {
+		t.Fatal(c)
+	}
+	if strings.Count(got, "-SECRET") != 3 {
+		t.Fatalf("sent: %s", got)
+	}
+	var list []struct{ ID int }
+	pcall(t, h, "GET", "/api/history", nil, &list)
+	var e struct {
+		ReqBody, RestoreBody, RestoreEndpoint string
+		ReqHeaders                            map[string]string
+	}
+	if c := pcall(t, h, "GET", fmt.Sprintf("/api/history?id=%d", list[0].ID), nil, &e); c != 200 {
+		t.Fatal(c)
+	}
+	if strings.Contains(e.ReqBody, "-SECRET") || !strings.Contains(e.ReqBody, "<pin>${password}</pin><city>Ljubljana</city>") || e.ReqHeaders["X-Api-Key"] != "${apiKey}" {
+		t.Errorf("history: %+v", e)
+	}
+	if e.RestoreBody != `<a>`+token+`<pin>${password}</pin><city>Ljubljana</city></a>` || e.RestoreEndpoint != soap.URL {
+		t.Errorf("restored: %+v", e)
+	}
+}

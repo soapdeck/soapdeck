@@ -38,9 +38,10 @@ func decodeBody(r *http.Request, v any) error {
 // manifestFor builds the shareable manifest of a project: secrets out, local WSDL files copied in.
 func (s *Server) manifestFor(project map[string]any, profiles []map[string]any) (*projfile.Manifest, []string) {
 	m := projfile.Build(project, profiles)
+	left := m.LeftIn()
 	src := str(m.Project, "source")
 	if src == "" || strings.HasPrefix(src, "<") || strings.Contains(src, "://") || strings.Contains(src, "${") {
-		return m, nil
+		return m, left
 	}
 	s.links.mu.Lock()
 	docs, ok := s.links.docs[src]
@@ -48,14 +49,14 @@ func (s *Server) manifestFor(project map[string]any, profiles []map[string]any) 
 	if !ok {
 		d, err := wsdl.Load(src, nil)
 		if err != nil { // copy only what is a WSDL: the path may come from an imported project and name any file
-			return m, []string{"WSDL not copied: " + err.Error()}
+			return m, append(left, "WSDL not copied: "+err.Error())
 		}
 		docs = d.Documents
 		s.links.mu.Lock()
 		s.links.docs[src] = docs
 		s.links.mu.Unlock()
 	}
-	return m, m.EmbedLocalWSDL(docs)
+	return m, append(left, m.EmbedLocalWSDL(docs)...)
 }
 
 func (s *Server) linkHash(id string) string { v, _ := s.DB.Meta(linkKey + id); return v }

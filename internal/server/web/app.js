@@ -2353,10 +2353,10 @@ async function showHistory(requestId) {
       <div class="hcols"><div><div class="section">Request</div><div id="hq1"></div></div><div><div class="section">Response${e.truncated ? ' (truncated)' : ''}</div><div id="hr1"></div></div></div>
       <div class="row"><button id="hb" style="margin-right:auto">${icon('chevron')} Back</button>
         <button id="hdel" class="danger">${icon('trash')} Delete</button>
-        ${f ? `<button id="hresp">View response</button><button id="hrest">Restore into “${esc(f.r.name)}”</button>` : ''}
-        ${proj ? '<button id="hnew" class="primary">Save as new request</button>' : ''}</div>`;
+        ${f ? `<button id="hresp">View response</button>${e.locked ? '' : `<button id="hrest">Restore into “${esc(f.r.name)}”</button>`}` : ''}
+        ${proj && !e.locked ? '<button id="hnew" class="primary">Save as new request</button>' : ''}</div>`;
     $('#hb', c).firstElementChild.style.transform = 'rotate(180deg)';
-    $('#hq1', c).append(codeView(e.reqBody || '', { compact: true }));
+    $('#hq1', c).append(e.locked ? div('muted', 'This request cannot be decrypted right now. See Settings, Stored secrets.') : codeView(e.reqBody || '', { compact: true }));
     $('#hr1', c).append(e.respBody ? codeView(e.respBody, { compact: true }) : div('muted', e.error ? 'No response.' : 'No body.'));
     $('#hb', c).onclick = () => home(c);
     $('#hdel', c).onclick = async () => { await api('history?id=' + id, { method: 'DELETE' }); home(c); };
@@ -2367,14 +2367,14 @@ async function showHistory(requestId) {
         ui[f.r.id] = Object.assign(ui[f.r.id] || { req: 'body' }, { res: 'body' });
         closeModal(); openReq(f.r.id); toast('Showing the stored response from ' + hFmt(e));
       };
-      $('#hrest', c).onclick = () => {
-        Object.assign(f.r, { body: e.reqBody, endpoint: e.endpoint, action: e.action || '', soapVersion: e.soapVersion || f.r.soapVersion });
+      if (!e.locked) $('#hrest', c).onclick = () => {
+        Object.assign(f.r, { body: e.restoreBody, endpoint: e.restoreEndpoint, action: e.action || '', soapVersion: e.soapVersion || f.r.soapVersion });
         save(); closeModal(); openReq(f.r.id); renderEditor(); toast('Request restored from ' + hFmt(e));
       };
     }
-    if (proj) $('#hnew', c).onclick = () => {
+    if (proj && !e.locked) $('#hnew', c).onclick = () => {
       const base = f ? JSON.parse(JSON.stringify(f.r)) : { headers: [], auth: { type: 'none' }, security: { usernameToken: false, passwordType: 'text', nonce: false, created: false, timestamp: false, mustUnderstand: false, addressing: false }, assertions: [{ type: 'status', value: '200' }, { type: 'noFault', value: '' }] };
-      const r = Object.assign(base, { id: uid(), name: (e.requestName || 'Request') + ' (history)', body: e.reqBody, endpoint: e.endpoint, action: e.action || '', soapVersion: e.soapVersion || base.soapVersion || '1.1' });
+      const r = Object.assign(base, { id: uid(), name: (e.requestName || 'Request') + ' (history)', body: e.restoreBody, endpoint: e.restoreEndpoint, action: e.action || '', soapVersion: e.soapVersion || base.soapVersion || '1.1' });
       proj.requests.push(r); collapsed[proj.id] = false; save(); closeModal(); openReq(r.id); toast('Saved as a new request');
     };
   };

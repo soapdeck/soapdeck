@@ -23,7 +23,7 @@ Fixes go into the latest release. Please check that a problem still exists there
 These are the security properties SoapDeck aims for. A way around any of them is a vulnerability:
 
 - The local server listens on the loopback interface only, requires a per-run token, and checks the `Host` header against DNS rebinding. Other accounts on the same computer can connect to it, but get nothing: the token goes only to the browser that SoapDeck started, and to whoever has the link it prints in the terminal.
-- Secrets (passwords, tokens, private keys, sensitive header values) are encrypted at rest with a key held by the operating system, and are never written to project files, bundles, history or MCP tool output.
+- Secrets (passwords, tokens, private keys, sensitive header values) are encrypted at rest with a key held by the operating system, and are never written to project files, bundles, history or MCP tool output. That includes secrets in addresses, in variables named like one, and in a UsernameToken typed into a message. Scripts, data tables, other fields of a message and received responses are kept as they are; SoapDeck warns when a table or message it exports seems to hold a password.
 - Scripts in projects (test scripts, mock dispatch) run in a sandbox without file system, network, process or timer access, with time limits.
 - The HTML preview of responses runs in a sandboxed frame with scripts and remote content blocked.
 - The MCP server is read-only unless started with `-allow-send`, and only sends to hosts allowed with `-allow-host` when that is set. Without it, saved logins and variables only go to hosts that the projects use. An address the agent gives to `load_wsdl` is held to the same hosts and never gets variables filled in.

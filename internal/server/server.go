@@ -23,6 +23,7 @@ import (
 	"github.com/soapdeck/soapdeck/internal/jsonx"
 	"github.com/soapdeck/soapdeck/internal/loadtest"
 	"github.com/soapdeck/soapdeck/internal/mock"
+	"github.com/soapdeck/soapdeck/internal/secrets"
 	"github.com/soapdeck/soapdeck/internal/soapclient"
 	"github.com/soapdeck/soapdeck/internal/store"
 	"github.com/soapdeck/soapdeck/internal/suite"
@@ -288,7 +289,7 @@ func (s *Server) send(w http.ResponseWriter, r *http.Request) {
 		jsonErr(w, 400, err.Error())
 		return
 	}
-	req := suite.ApplyVars(in.Request, in.Vars)
+	req, shown := suite.ApplyVarsShown(in.Request, in.Vars)
 	keep, record := 0, true
 	if in.History != nil {
 		keep, record = in.History.Keep, in.History.Enabled
@@ -303,10 +304,10 @@ func (s *Server) send(w http.ResponseWriter, r *http.Request) {
 	}
 	resp, err := soapclient.Send(ctx, req)
 	h := store.Entry{ProjectID: in.Meta.ProjectID, RequestID: in.Meta.RequestID, RequestName: in.Meta.Name,
-		Endpoint: req.Endpoint, Action: req.Action, SOAPVersion: req.SOAPVersion, ReqBody: req.Body, ReqHeaders: req.Headers}
+		Endpoint: shown.Endpoint, Action: shown.Action, SOAPVersion: req.SOAPVersion, ReqBody: shown.Body, ReqHeaders: shown.Headers, Filled: len(in.Vars) > 0}
 	if err != nil {
 		if ctx.Err() == nil && record { // a request the user cancelled is not worth keeping
-			h.Error = err.Error()
+			h.Error = suite.HideVars(err.Error(), in.Vars)
 			s.addHistory(h, keep)
 		}
 		jsonErr(w, 502, err.Error())
@@ -349,6 +350,29 @@ func (s *Server) addHistory(h store.Entry, keep int) {
 	}
 }
 
+// restorable adds what "Restore" and "Save as new request" write into a request. The history leaves out secrets, so
+// they are taken from the saved request as it is now.
+func (s *Server) restorable(e *store.Entry) any {
+	out := struct {
+		*store.Entry
+		RestoreBody     string `json:"restoreBody"`
+		RestoreEndpoint string `json:"restoreEndpoint"`
+	}{Entry: e}
+	var saved suite.SavedRequest
+	if ws, err := s.loadWS(); err == nil && e.RequestID != "" {
+		for _, p := range ws.Projects {
+			for _, r := range p.Requests {
+				if r.ID == e.RequestID {
+					saved = r
+				}
+			}
+		}
+	}
+	out.RestoreBody = secrets.RestoreText("body", e.ReqBody, saved.Body)
+	out.RestoreEndpoint = secrets.RestoreText("endpoint", e.Endpoint, saved.Endpoint)
+	return out
+}
+
 // historyH lists history (GET ?request=&project=&q=&limit=&offset=), returns one entry with bodies
 // (GET ?id=N) or deletes (DELETE ?id=N, ?request=ID, or everything).
 func (s *Server) historyH(w http.ResponseWriter, r *http.Request) {
@@ -368,7 +392,7 @@ func (s *Server) historyH(w http.ResponseWriter, r *http.Request) {
 				jsonErr(w, 404, "no such history entry")
 				return
 			}
-			jsonOut(w, e)
+			jsonOut(w, s.restorable(e))
 			return
 		}
 		limit, _ := strconv.Atoi(q.Get("limit"))

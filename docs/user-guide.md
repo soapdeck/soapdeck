@@ -232,7 +232,7 @@ That uses the project and environments saved on this computer. In a pipeline, gi
 soapdeck test -project ./calculator-soapdeck -suite "Calculator checks" -var host=https://staging.example.com -var password=$PASSWORD -junit report.xml
 ```
 
-Passwords you typed into SoapDeck are left out of project folders. If a password field holds only a variable, such as `${password}`, the variable stays, and `-var` fills it in. An `-env` name that doesn't exist stops the command with exit code 2.
+Passwords you typed into SoapDeck are left out of project folders, also those in suite variables with a name like `password`. If a password field holds only a variable, such as `${password}`, the variable stays, and `-var` fills it in. An `-env` name that doesn't exist stops the command with exit code 2.
 
 ## Load tests
 
