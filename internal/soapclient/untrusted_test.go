@@ -1,10 +1,15 @@
 package soapclient
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/rsa"
 	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -172,5 +177,91 @@ func TestDamagedEncryptionDoesNotCrash(t *testing.T) {
 				}()
 			}
 		}
+	}
+}
+
+// A server must not be able to pass the message and its login on to another host.
+func TestRedirectDoesNotReachAnotherHost(t *testing.T) {
+	var got []string
+	srv := httptest.NewServer(nil)
+	defer srv.Close()
+	other := strings.Replace(srv.URL, "127.0.0.1", "localhost", 1)
+	srv.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		got = append(got, r.Host[:strings.Index(r.Host, ":")]+r.URL.Path+" "+string(b))
+		code, _ := strconv.Atoi(r.URL.Query().Get("code"))
+		switch r.URL.Path {
+		case "/other":
+			http.Redirect(w, r, other+"/target?session=s3cret", code)
+		case "/same":
+			http.Redirect(w, r, "/target", code)
+		case "/twice":
+			http.Redirect(w, r, "/other?code="+r.URL.Query().Get("code"), code)
+		case "/loop":
+			http.Redirect(w, r, "/loop?code=307", code)
+		case "/target":
+			fmt.Fprint(w, respEnv)
+		}
+	})
+	send := func(path string, auth Auth, follow *bool) (*Response, error) {
+		got = nil
+		return Send(context.Background(), Request{Endpoint: srv.URL + path, SOAPVersion: "1.1", Body: respEnv, Headers: map[string]string{"X-API-Key": "k"}, Proxy: "none", Auth: auth, FollowRedirects: follow})
+	}
+	for _, auth := range []string{"", "basic", "digest", "ntlm"} {
+		for _, code := range []int{301, 302, 303, 307, 308} {
+			for _, path := range []string{"/other", "/twice"} {
+				_, err := send(fmt.Sprintf("%s?code=%d", path, code), Auth{Type: auth, Username: "u", Password: "p"}, nil)
+				if strings.Contains(strings.Join(got, "\n"), "localhost/") {
+					t.Errorf("%s %d, auth %q: the other host was asked: %q", path, code, auth, got)
+				}
+				if err == nil || !strings.Contains(err.Error(), "redirect") || !strings.Contains(err.Error(), other+"/target") || strings.Contains(err.Error(), "s3cret") {
+					t.Errorf("%s %d, auth %q: error %v", path, code, auth, err)
+				}
+			}
+		}
+	}
+	if r, err := send("/same?code=307", Auth{}, nil); err != nil || r.Status != 200 || !strings.Contains(got[len(got)-1], "<result>42</result>") {
+		t.Errorf("a redirect on the same host is followed: %v, %q", err, got)
+	}
+	no := false
+	if r, err := send("/other?code=307", Auth{}, &no); err != nil || r.Status != 307 {
+		t.Errorf("with redirects off the 307 itself is the response: %v", err)
+	}
+	if _, err := send("/loop?code=307", Auth{}, nil); err == nil || len(got) > 11 {
+		t.Errorf("a loop: %v after %d requests", err, len(got))
+	}
+}
+
+func TestRedirectDoesNotFallBackToPlainHTTP(t *testing.T) {
+	asked := false
+	plain := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { asked = true }))
+	defer plain.Close()
+	secure := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, plain.URL, http.StatusTemporaryRedirect)
+	}))
+	defer secure.Close()
+	_, err := Send(context.Background(), Request{Endpoint: secure.URL, Body: respEnv, Proxy: "none", TLS: TLSConfig{InsecureSkipVerify: true}})
+	if asked || err == nil || !strings.Contains(err.Error(), "unencrypted") {
+		t.Errorf("sent without encryption: %v, error %v", asked, err)
+	}
+}
+
+// A WSDL address can hold a key. When its server redirects, Go would name that address in the Referer header.
+func TestRedirectDoesNotRevealTheWSDLAddress(t *testing.T) {
+	referer := "not asked"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/target" {
+			referer = r.Referer()
+			return
+		}
+		http.Redirect(w, r, "/target", http.StatusFound)
+	}))
+	defer srv.Close()
+	c, err := HTTPClient(TLSConfig{}, "none")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Get(srv.URL + "/wsdl?key=s3cret"); err != nil || referer != "" {
+		t.Errorf("Referer %q, %v", referer, err)
 	}
 }

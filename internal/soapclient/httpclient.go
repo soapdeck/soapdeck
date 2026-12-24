@@ -1,6 +1,7 @@
 package soapclient
 
 import (
+	"errors"
 	"net/http"
 	"net/url"
 	"strings"
@@ -29,5 +30,11 @@ func HTTPClient(t TLSConfig, proxy string) (*http.Client, error) {
 		}
 		tr.TLSClientConfig = c
 	}
-	return &http.Client{Transport: tr, Timeout: 45 * time.Second}, nil
+	return &http.Client{Transport: tr, Timeout: 45 * time.Second, CheckRedirect: func(req *http.Request, via []*http.Request) error {
+		if len(via) >= 10 {
+			return errors.New("stopped after 10 redirects")
+		}
+		req.Header.Del("Referer") // it names the address we came from, which can hold a key
+		return nil
+	}}, nil
 }
