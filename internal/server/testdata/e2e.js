@@ -174,6 +174,13 @@
     type(q('#b', host), '0.5'); assert(o.b === 0.5, 'a rate may have decimals: ' + o.b);
   });
 
+  step('a dialog that is replaced at once leaves no error behind', async () => {
+    const errors = UI.res.console.length;
+    importProject(); modal('<p>another dialog</p>');
+    await sleep(50); closeModal();
+    assert(UI.res.console.length === errors, UI.res.console.slice(errors).join());
+  });
+
   step('import a SoapUI project', async () => {
     click(q('#btnAdd'));
     click(await until(() => q('#impLink'), 'import link in the Add dialog'));
