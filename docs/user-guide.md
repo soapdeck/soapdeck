@@ -83,7 +83,7 @@ Change the assertion to `43` and send again. HTTP still says 200, but the XPath 
 
 **From SoapUI.** Click **Import project** in the Add WSDL dialog or on the welcome screen, and select a `*-soapui-project.xml` file. Requests, test suites, mocks and environments come across. Read the import warnings: Groovy scripts arrive as disabled JavaScript steps with the Groovy in a comment, ready to port with the [scripting guide](scripting.md#moving-from-soapui-groovy).
 
-**Projects from other people.** If an imported project's WSDL address contains `${variables}`, SoapDeck does not load it until you agree, because loading sends the variable values to that address. Click **Reload WSDL** on the project to see the address and decide. SoapDeck asks again if a reload from the folder changes the address. It does not follow symbolic links inside project folders. Before you click **Send**, check the endpoint, the variables and any attachment paths.
+**Projects from other people.** If an imported project's WSDL address contains `${variables}`, SoapDeck does not load it until you agree, because loading sends the variable values to that address. Click **Reload WSDL** on the project to see every server the values would go to and decide. SoapDeck asks again if a reload from the folder changes the address. It does not follow symbolic links inside project folders. Before you click **Send**, check the endpoint, the variables and any attachment paths.
 
 **Workspaces** keep unrelated projects apart, for example one per customer. Click the grid button beside the workspace selector to create, rename or delete them, or to move a project between them. If a project seems to be missing, check which workspace is selected.
 

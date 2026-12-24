@@ -419,14 +419,40 @@ function node(tw, html, acts, click, title) {
 // An imported project whose WSDL address uses ${variables} (sourceReview, set by the server) is not loaded until
 // the user has seen the address: loading fills in values, which may be passwords, and sends them there.
 const sourceVars = p => [...new Set([...`${p.source || ''} ${p.remoteSource || ''}`.matchAll(/\$\{([^}]+)\}/g)].map(m => m[1]))].join(', ');
+// importAddresses lists the addresses in WSDL text that use ${variables}. It returns null if the text cannot be
+// read reliably: a DOCTYPE can define text that the browser and the WSDL loader read differently.
+function importAddresses(xml) {
+  const doc = new DOMParser().parseFromString(xml, 'text/xml');
+  if (doc.doctype || doc.querySelector('parsererror')) return null;
+  return [...doc.querySelectorAll('*')].filter(e => /^(import|include|redefine|override)$/.test(e.localName))
+    .flatMap(e => [...e.attributes].map(a => a.value)).filter(v => v.includes('${'));
+}
 function reviewSource(p) {
   if (!p.sourceReview || !sourceVars(p)) { delete p.sourceReview; return true; }
-  const show = s => !s ? [] : s.trim().startsWith('<') ? s.match(/[^\s"'<>]*\$\{[^}]+\}[^\s"'<>]*/g) || [] : [s];
+  const refuse = why => { toast(`WSDL not loaded: ${why}. Edit the project to change its WSDL address.`, true); return false; };
+  // no line breaks or invisible characters: they could make the project's own text look like part of the question
+  const line = s => String(s).replace(/[\p{C}\s]+/gu, ' ').trim();
   const cut = (s, n) => s.length > n ? s.slice(0, n) + '…' : s;
-  // name the server on its own line: in a long address it can hide behind "user@" or far to the right
-  const server = s => { const m = s.replace(/\$\{[^}]*\}/g, v => v.replace(/[\/?#@]/g, '_')).match(/^\s*https?:\/\/([^\/?#]*)/i); return m ? cut(m[1].split('@').pop(), 200) : 'set by the variables or a local path'; };
-  const from = [...show(p.source), ...show(p.remoteSource)].slice(0, 5).map(s => `Server: ${server(s)}\nAddress: ${cut(s, 200)}`).join('\n\n');
-  if (!confirm(`The imported project "${cut(String(p.name).replace(/\s+/g, ' '), 60)}" uses your variables in its WSDL address.\n\n${from}\n\nLoading it sends the values of these variables there: ${cut(sourceVars(p), 300)}\n\nLoad it?`)) return false;
+  // name the server on its own line: in a long address it can hide behind "user@" or far to the right.
+  // A long name is cut at the start, because its end says whose server it is.
+  const server = s => {
+    const m = s.replace(/\$\{[^}]*\}/g, v => v.replace(/[\\\/?#@]/g, '_')).match(/^(?:https?:)?[\\\/]{2}([^\\\/?#]*)/i);
+    if (!m) return 'set by the variables or a local path';
+    const h = line(m[1].split('@').pop()); return h.length > 100 ? '…' + h.slice(-100) : h;
+  };
+  const byServer = new Map();
+  for (const src of [p.source, p.remoteSource]) {
+    const s = String(src || '').replace(/^[\s\u0085]+/, '');
+    if (!s.includes('${')) continue;
+    const list = s.startsWith('<') ? importAddresses(s) : [s];
+    if (!list) return refuse('its text uses your variables and cannot be read reliably');
+    for (const a of list) { const k = server(a); byServer.set(k, [...(byServer.get(k) || []), a]); }
+  }
+  if (byServer.size > 8) return refuse(`it uses your variables in the addresses of ${byServer.size} servers, too many to review`);
+  const from = [...byServer].map(([s, l]) => `Server: ${s}\nAddress: ${cut(line(l[0]), 200)}${l.length > 1 ? ` (and ${l.length - 1} more on this server)` : ''}`).join('\n\n');
+  // variables that have a value come first, so made-up names cannot push them out of the list
+  const known = envVars(), names = sourceVars(p).split(', ').sort((a, b) => (b in known) - (a in known)).join(', ');
+  if (!confirm(`The imported project "${cut(line(p.name), 60)}" uses your variables in its WSDL${from ? ' address' : ' text, but in no import address'}.\n\n${from ? from + '\n\nLoading it sends the values of these variables there: ' : 'Variables: '}${cut(line(names), 300)}\n\nLoad it?`)) return false;
   delete p.sourceReview; save(); return true;
 }
 async function loadModel(p, force) {
