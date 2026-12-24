@@ -152,34 +152,54 @@ func loadCerts(file, pemData string) ([]*x509.Certificate, error) {
 	return out, nil
 }
 
+// algorithm is the Algorithm attribute of the named child; "" when either is missing.
+func algorithm(e *etree.Element, child string) string {
+	if c := e.SelectElement(child); c != nil {
+		return c.SelectAttrValue("Algorithm", "")
+	}
+	return ""
+}
+
 // Verify checks the WS-Security signature(s) in a SOAP response.
-func Verify(body []byte, cfg VerifyConfig) *VerifyResult {
-	res := &VerifyResult{}
+func Verify(body []byte, cfg VerifyConfig) (res *VerifyResult) {
+	res = &VerifyResult{}
+	defer func() { // the server chooses what to send: nothing it sends may end the program
+		if p := recover(); p != nil {
+			res.Valid = false
+			res.add("fail", "Signature structure", fmt.Sprintf("the signature could not be read: %v", p))
+		}
+	}()
 	doc := etree.NewDocument()
 	if err := doc.ReadFromBytes(body); err != nil || doc.Root() == nil {
 		res.add("fail", "Response is XML", "the response body could not be parsed")
 		return res
 	}
 	root := doc.Root()
-	var header, sbody, sec *etree.Element
+	// Every child named Header or Body counts here, whatever its namespace: a program that reads the response may
+	// take any of them for the real one.
+	var headers, bodies []*etree.Element
 	for _, c := range root.ChildElements() {
 		switch c.Tag {
 		case "Header":
-			header = c
+			headers = append(headers, c)
 		case "Body":
-			sbody = c
+			bodies = append(bodies, c)
 		}
 	}
-	var sigs []*etree.Element
-	if header != nil {
+	var sbody *etree.Element
+	if len(bodies) == 1 && bodies[0].NamespaceURI() == root.NamespaceURI() {
+		sbody = bodies[0]
+	}
+	var sigs, stamps []*etree.Element
+	for _, header := range headers {
 		for _, c := range header.ChildElements() {
 			if c.Tag == "Security" && c.NamespaceURI() == nsWSSE {
-				if sec == nil {
-					sec = c
-				}
 				for _, s := range c.ChildElements() {
 					if s.Tag == "Signature" && s.NamespaceURI() == nsDS {
 						sigs = append(sigs, s)
+					}
+					if s.Tag == "Timestamp" {
+						stamps = append(stamps, s)
 					}
 				}
 			}
@@ -230,30 +250,30 @@ func Verify(body []byte, cfg VerifyConfig) *VerifyResult {
 		}
 	}
 
-	bodySigned := false
-	tsSigned := false
+	signed := map[*etree.Element]bool{}
 	allOK := true
 	for si, sig := range sigs {
 		pfx := ""
 		if len(sigs) > 1 {
 			pfx = fmt.Sprintf("[sig %d] ", si+1)
 		}
-		ok := verifyOne(res, pfx, sig, sec, ids, pinned, roots, &bodySigned, &tsSigned, sbody)
+		ok := verifyOne(res, pfx, sig, ids, pinned, roots, signed)
 		allOK = allOK && ok
 	}
 
-	if sbody != nil {
-		switch {
-		case bodySigned:
-			res.add("ok", "SOAP Body is signed", "")
-		case cfg.RequireBody:
-			res.add("fail", "SOAP Body is signed", "no reference covers the Body element: its content could have been altered or replaced")
-		default:
-			res.add("warn", "SOAP Body is signed", "the Body is not covered by the signature")
-		}
+	if len(headers) > 1 || len(bodies) > 1 || len(bodies) == 1 && sbody == nil {
+		res.add("fail", "SOAP structure", fmt.Sprintf("the envelope must have one Header and one Body of its own namespace, but it has %d and %d: one of them may be forged", len(headers), len(bodies)))
+	}
+	switch {
+	case sbody != nil && signed[sbody]:
+		res.add("ok", "SOAP Body is signed", "")
+	case cfg.RequireBody:
+		res.add("fail", "SOAP Body is signed", "no reference covers the Body element: its content could have been altered or replaced")
+	default:
+		res.add("warn", "SOAP Body is signed", "the Body is not covered by the signature")
 	}
 	if cfg.CheckTimestamp {
-		checkTimestamp(res, sec, tsSigned)
+		checkTimestamps(res, stamps, signed)
 	}
 	res.Valid = allOK
 	for _, c := range res.Checks {
@@ -264,7 +284,7 @@ func Verify(body []byte, cfg VerifyConfig) *VerifyResult {
 	return res
 }
 
-func verifyOne(res *VerifyResult, pfx string, sig, sec *etree.Element, ids map[string][]*etree.Element, pinned []*x509.Certificate, roots *x509.CertPool, bodySigned, tsSigned *bool, sbody *etree.Element) bool {
+func verifyOne(res *VerifyResult, pfx string, sig *etree.Element, ids map[string][]*etree.Element, pinned []*x509.Certificate, roots *x509.CertPool, signed map[*etree.Element]bool) bool {
 	fail := func(name, d string) bool { res.add("fail", pfx+name, d); return false }
 	si := sig.SelectElement("SignedInfo")
 	sv := sig.SelectElement("SignatureValue")
@@ -283,8 +303,8 @@ func verifyOne(res *VerifyResult, pfx string, sig, sec *etree.Element, ids map[s
 	if err != nil {
 		return fail("Canonicalization", err.Error())
 	}
-	kind, sh, okAlg := sigAlg(si.SelectElement("SignatureMethod").SelectAttrValue("Algorithm", ""))
-	if si.SelectElement("SignatureMethod") == nil || !okAlg {
+	kind, sh, okAlg := sigAlg(algorithm(si, "SignatureMethod"))
+	if !okAlg {
 		return fail("Signature algorithm", "unsupported or missing SignatureMethod")
 	}
 	if sh == crypto.SHA1 {
@@ -331,9 +351,14 @@ func verifyOne(res *VerifyResult, pfx string, sig, sec *etree.Element, ids map[s
 		if !valid {
 			continue
 		}
-		dh, okd := hashFromURI(r.SelectElement("DigestMethod").SelectAttrValue("Algorithm", ""))
-		if r.SelectElement("DigestMethod") == nil || !okd {
-			ok = fail("Reference "+uri, "unsupported digest algorithm")
+		dh, okd := hashFromURI(algorithm(r, "DigestMethod"))
+		if !okd {
+			ok = fail("Reference "+uri, "unsupported or missing DigestMethod")
+			continue
+		}
+		dv := r.SelectElement("DigestValue")
+		if dv == nil {
+			ok = fail("Reference "+uri, "DigestValue missing")
 			continue
 		}
 		cb, err := c14nWith(tc, el)
@@ -341,23 +366,18 @@ func verifyOne(res *VerifyResult, pfx string, sig, sec *etree.Element, ids map[s
 			ok = fail("Reference "+uri, err.Error())
 			continue
 		}
-		want, _ := base64.StdEncoding.DecodeString(strings.TrimSpace(r.SelectElement("DigestValue").Text()))
+		want, _ := base64.StdEncoding.DecodeString(strings.TrimSpace(dv.Text()))
 		if !bytes.Equal(hashBytes(dh, cb), want) {
 			ok = fail("Digest of "+el.Tag+" ("+uri+")", "digest mismatch: the signed content was modified")
 			continue
 		}
 		res.add("ok", pfx+"Digest of "+el.Tag+" ("+uri+")", "matches")
 		res.SignedParts = append(res.SignedParts, el.Tag)
-		if el == sbody {
-			*bodySigned = true
-		}
-		if el.Tag == "Timestamp" {
-			*tsSigned = true
-		}
+		signed[el] = true
 	}
 
 	// signer certificate
-	cert, how, err := resolveCert(sig, sec, ids, pinned)
+	cert, how, err := resolveCert(sig, ids, pinned)
 	if err != nil {
 		return fail("Signer certificate", err.Error())
 	}
@@ -423,7 +443,7 @@ func verifyOne(res *VerifyResult, pfx string, sig, sec *etree.Element, ids map[s
 }
 
 // resolveCert finds the signer certificate from KeyInfo, falling back to pinned certificates for key identifiers.
-func resolveCert(sig, sec *etree.Element, ids map[string][]*etree.Element, pinned []*x509.Certificate) (*x509.Certificate, string, error) {
+func resolveCert(sig *etree.Element, ids map[string][]*etree.Element, pinned []*x509.Certificate) (*x509.Certificate, string, error) {
 	ki := sig.SelectElement("KeyInfo")
 	if ki == nil {
 		if len(pinned) == 1 {
@@ -459,7 +479,10 @@ func resolveCert(sig, sec *etree.Element, ids map[string][]*etree.Element, pinne
 			return nil, "", fmt.Errorf("signature references a certificate by identifier; configure the signer certificate to verify it")
 		}
 		if is := str.FindElement(".//X509IssuerSerial"); is != nil {
-			sn := strings.TrimSpace(is.SelectElement("X509SerialNumber").Text())
+			sn := ""
+			if e := is.SelectElement("X509SerialNumber"); e != nil {
+				sn = strings.TrimSpace(e.Text())
+			}
 			for _, p := range pinned {
 				if p.SerialNumber.String() == sn {
 					return p, "issuer/serial matched the pinned certificate", nil
@@ -479,38 +502,61 @@ func parseB64Cert(s string) (*x509.Certificate, error) {
 	return x509.ParseCertificate(der)
 }
 
-func checkTimestamp(res *VerifyResult, sec *etree.Element, signed bool) {
-	var ts *etree.Element
-	if sec != nil {
-		for _, c := range sec.ChildElements() {
-			if c.Tag == "Timestamp" {
-				ts = c
-			}
-		}
-	}
-	if ts == nil {
+// maxAge is how old a response without an Expires time may be, and how far a server's clock may be ahead.
+const maxAge = 5 * time.Minute
+
+// checkTimestamps passes only when every Timestamp is fresh: one of several may be old and replayed.
+func checkTimestamps(res *VerifyResult, stamps []*etree.Element, signed map[*etree.Element]bool) {
+	if len(stamps) == 0 {
 		res.add("warn", "Timestamp", "no wsu:Timestamp in the response")
 		return
 	}
-	parse := func(tag string) (time.Time, bool) {
-		e := ts.SelectElement(tag)
-		if e == nil {
-			return time.Time{}, false
+	allSigned := true
+	for _, ts := range stamps {
+		if problem := timestampProblem(ts, time.Now()); problem != "" {
+			res.add("fail", "Timestamp", problem)
+			return
 		}
-		t, err := time.Parse(time.RFC3339Nano, strings.TrimSpace(e.Text()))
-		return t, err == nil
-	}
-	now := time.Now()
-	if c, ok := parse("Created"); ok && c.After(now.Add(5*time.Minute)) {
-		res.add("fail", "Timestamp", "Created is in the future ("+c.Format(time.RFC3339)+")")
-		return
-	}
-	if e, ok := parse("Expires"); ok && e.Before(now) {
-		res.add("fail", "Timestamp", "expired at "+e.Format(time.RFC3339))
-		return
+		allSigned = allSigned && signed[ts]
 	}
 	res.add("ok", "Timestamp", "fresh")
-	if !signed {
+	if !allSigned {
 		res.add("warn", "Timestamp is signed", "the Timestamp is not covered by the signature, so it can be replayed")
 	}
+}
+
+// timestampProblem says why a wsu:Timestamp is not fresh; "" when it is.
+func timestampProblem(ts *etree.Element, now time.Time) string {
+	times := map[string]time.Time{}
+	for _, tag := range []string{"Created", "Expires"} {
+		es := ts.SelectElements(tag)
+		if len(es) > 1 {
+			return "more than one " + tag
+		}
+		if len(es) == 0 {
+			continue
+		}
+		s := strings.TrimSpace(es[0].Text())
+		t, err := time.Parse(time.RFC3339Nano, s)
+		if err != nil {
+			t, err = time.Parse("2006-01-02T15:04:05.999999999", s) // no time zone: WS-Security says UTC
+		}
+		if err != nil {
+			return fmt.Sprintf("%s is not a date and time: %.40q", tag, s)
+		}
+		times[tag] = t
+	}
+	created, hasCreated := times["Created"]
+	expires, hasExpires := times["Expires"]
+	switch {
+	case !hasCreated && !hasExpires:
+		return "it has no Created and no Expires"
+	case hasCreated && created.After(now.Add(maxAge)):
+		return "Created is in the future (" + created.Format(time.RFC3339) + ")"
+	case hasExpires && expires.Before(now):
+		return "expired at " + expires.Format(time.RFC3339)
+	case !hasExpires && created.Before(now.Add(-maxAge)):
+		return "created at " + created.Format(time.RFC3339) + ", with no Expires: too old to be a fresh response"
+	}
+	return ""
 }
