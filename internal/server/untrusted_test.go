@@ -2,6 +2,9 @@ package server
 
 import (
 	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
@@ -196,5 +199,105 @@ func TestSendDoesNotLoadUnreviewedSource(t *testing.T) {
 	}
 	if h := hits.all(); len(h) != 0 {
 		t.Fatalf("the address was requested: %v", h)
+	}
+}
+
+// Every account on the computer can connect to the port. What it gets without the key must not open the API.
+func TestStartPageHoldsNoSecret(t *testing.T) {
+	s, err := New(t.TempDir(), "fixed-token-of-the-user")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { s.Close() })
+	srv := httptest.NewServer(s.Handler())
+	defer srv.Close()
+	launch := s.LaunchURL(srv.URL + "/")
+	for _, p := range []string{"/", "/index.html", "/app.js", "/theme.js", "/api/open", "/api/workspace", "/api/bye", "/nothing"} {
+		r, err := http.Get(srv.URL + p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, _ := io.ReadAll(r.Body)
+		r.Body.Close()
+		all := string(b) + fmt.Sprint(r.Header)
+		for _, secret := range []string{s.Token, s.access.session, s.access.link, strings.SplitAfter(launch, "=")[1]} {
+			if strings.Contains(all, secret) {
+				t.Errorf("GET %s gives a secret away", p)
+			}
+		}
+	}
+}
+
+func TestKeysOpenThePageOnce(t *testing.T) {
+	s, err := New(t.TempDir(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { s.Close() })
+	srv := httptest.NewServer(s.Handler())
+	defer srv.Close()
+	open := func(key string) (int, string) {
+		r, err := http.Post(srv.URL+"/api/open", "application/json", strings.NewReader(`{"key":"`+key+`"}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer r.Body.Close()
+		var out struct{ Token string }
+		_ = json.NewDecoder(r.Body).Decode(&out)
+		return r.StatusCode, out.Token
+	}
+	key := func(u string) string { _, k, _ := strings.Cut(u, "#key="); return k }
+
+	launch := key(s.LaunchURL(""))
+	code, token := open(launch) // also covers sameAccount with a real connection
+	if code != 200 || token == "" {
+		t.Fatalf("the browser SoapDeck started is refused: %d", code)
+	}
+	r, _ := http.NewRequest("GET", srv.URL+"/api/workspace", nil)
+	r.Header.Set("X-SoapDeck-Token", token)
+	if res, err := http.DefaultClient.Do(r); err != nil || res.StatusCode != 200 {
+		t.Errorf("the token does not open the API: %v %v", res, err)
+	}
+	for name, k := range map[string]string{"used launch key": launch, "empty key": "", "guess": "x"} {
+		if code, _ := open(k); code != 403 {
+			t.Errorf("%s: %d", name, code)
+		}
+	}
+	for i := 0; i < 2; i++ {
+		if code, _ := open(key(s.LinkURL(""))); code != 200 {
+			t.Errorf("the printed link, use %d: %d", i+1, code)
+		}
+	}
+	if s.authorized("") {
+		t.Error("an empty token is accepted")
+	}
+}
+
+func TestSocketOwner(t *testing.T) {
+	const table = `  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode
+   0: 0100007F:4935 00000000:0000 0A 00000000:00000000 00:00000000 00000000  1000        0 1 1
+   1: 0200007F:C001 0100007F:4935 01 00000000:00000000 00:00000000 00000000  1000        0 2 1
+   2: 0100007F:4935 0100007F:C001 01 00000000:00000000 00:00000000 00000000  1000        0 3 1
+   3: 0100007F:C001 0100007F:4935 06 00000000:00000000 03:00000000 00000000     0        0 0 3
+   4: 0100007F:C001 0100007F:4935 01 00000000:00000000 00:00000000 00000000 65534        0 4 1
+  sl  local_address                         remote_address                        st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode
+   0: 0000000000000000FFFF00000100007F:C002 0000000000000000FFFF00000100007F:4935 01 00000000:00000000 00:00000000 00000000  1001        0 5 1
+   1: 00000000000000000000000001000000:C003 00000000000000000000000001000000:4935 01 00000000:00000000 00:00000000 00000000  1002        0 6 1
+`
+	for _, c := range []struct {
+		local, remote string
+		uid           int
+		ok            bool
+	}{
+		{"127.0.0.1:49153", "127.0.0.1:18741", 65534, true}, // not the socket at another address, our own end, or a closed one
+		{"127.0.0.2:49153", "127.0.0.1:18741", 1000, true},
+		{"127.0.0.1:49154", "127.0.0.1:18741", 1001, true},
+		{"[::1]:49155", "[::1]:18741", 1002, true},
+		{"127.0.0.1:49160", "127.0.0.1:18741", 0, false},
+		{"nonsense", "127.0.0.1:18741", 0, false},
+	} {
+		if uid, ok := socketOwner(table, c.local, c.remote); uid != c.uid || ok != c.ok {
+			t.Errorf("%s: %d %v, want %d %v", c.local, uid, ok, c.uid, c.ok)
+		}
 	}
 }

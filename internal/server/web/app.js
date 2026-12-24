@@ -1,5 +1,5 @@
 'use strict';
-const TOKEN = document.querySelector('meta[name=soapdeck-token]').content;
+let TOKEN = ''; // for the API, see unlock()
 const $ = (s, r = document) => r.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 const uid = () => Math.random().toString(36).slice(2, 10);
@@ -12,6 +12,7 @@ async function api(path, opts = {}) {
     signal: opts.signal,
   });
   if (r.status === 204) return {};
+  if (r.status === 401 && !loaded) showLocked(); // once loaded, the page stays usable, so that work can be copied out of it
   const j = await r.json().catch(e => { if (r.ok) throw new Error('The answer from SoapDeck was cut off: ' + e.message); return {}; });
   if (!r.ok) throw new Error(j.error || r.statusText);
   return j;
@@ -2400,9 +2401,34 @@ document.addEventListener('keydown', e => {
   if ((e.ctrlKey || e.metaKey) && e.key === 'Enter' && activeReq && $('#modal').classList.contains('hidden')) { const f = findReq(activeReq); if (f) send(f.p, f.r); }
 });
 
+// unlock gets the token for the API with the key in the page's address, which only the browser that SoapDeck opened and the
+// link that it printed have. The browser keeps the token, so that a reload or a second tab works too.
+async function unlock() {
+  const key = new URLSearchParams(location.hash.slice(1)).get('key');
+  if (key) {
+    history.replaceState(null, '', location.pathname);
+    const r = await fetch('/api/open', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ key }) });
+    if (r.ok) { TOKEN = (await r.json()).token; localStorage.setItem('soapdeck-token', TOKEN); return true; }
+  }
+  TOKEN = localStorage.getItem('soapdeck-token') || '';
+  if (!TOKEN) showLocked();
+  return !!TOKEN;
+}
+addEventListener('hashchange', () => { if (/[#&]key=/.test(location.hash)) location.reload(); }); // the link, opened in a tab that is locked
+let locked = false;
+function showLocked() {
+  if (locked) return;
+  locked = true; localStorage.removeItem('soapdeck-token');
+  $('header').inert = $('main').inert = true;
+  modal(`<h3>SoapDeck is locked here</h3><p>Other people who use this computer can open this address too, so SoapDeck shows your projects only in the window it opened itself, or with the link it printed when it started.</p>
+    <p class="muted">For a link you can open in any browser, start SoapDeck with <code>soapdeck -ui browser</code> and copy the address that ends in <code>#key=…</code>.</p>`);
+  $('#modal').canClose = () => false;
+}
+
 async function boot() {
   $('header').inert = $('main').inert = true;
   try {
+    if (!TOKEN && !await unlock()) return;
     const w = await api('workspace');
     if (!Array.isArray(w.projects || [])) throw new Error('The answer from SoapDeck is not a workspace.');
     ws = Object.assign(ws, w); ws.projects = (ws.projects || []).map(p => ({ requests: [], ...p })); ws.settings = { ...DEF_SETTINGS, ...(ws.settings || {}) }; ws.profiles = ws.profiles || []; if (!ws.envs || !ws.envs.length) ws.envs = [{ id: 'default', name: 'Default', vars: {} }];
@@ -2410,7 +2436,7 @@ async function boot() {
     if (!ws.workspaces.find(x => x.id === ws.activeWorkspace)) ws.activeWorkspace = ws.workspaces[0].id;
     if (!visEnvs().length) ws.envs.unshift({ id: uid(), name: 'Default', vars: {} });
     if (!visEnvs().find(e => e.id === ws.activeEnv)) ws.activeEnv = visEnvs()[0].id;
-  } catch (e) { return loadFailed(e); }
+  } catch (e) { return locked ? undefined : loadFailed(e); }
   loaded = true; $('header').inert = $('main').inert = false;
   applyUiSettings(); renderEnvSel(); renderTree(); renderTabs(); renderEditor();
   for (const p of ws.projects) loadModel(p);
@@ -2426,13 +2452,13 @@ function loadFailed(e) {
   });
   $('#modal').canClose = () => false;
 }
-boot();
+const opened = boot();
 
 // Tell the server this page is open; the desktop shell exits when its last page goes away.
 {
   const page = uid() + uid();
-  const hello = () => api('hello?id=' + page).catch(() => { });
-  hello(); setInterval(hello, 15000);
-  const bye = () => navigator.sendBeacon('/api/bye?id=' + page + '&token=' + encodeURIComponent(TOKEN));
+  const hello = () => TOKEN && !locked && api('hello?id=' + page).catch(() => { });
+  opened.then(hello); setInterval(hello, 15000);
+  const bye = () => TOKEN && navigator.sendBeacon('/api/bye?id=' + page + '&token=' + encodeURIComponent(TOKEN));
   addEventListener('pagehide', e => { flushPending(); bye(); });
 }

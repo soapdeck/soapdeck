@@ -90,7 +90,7 @@ func (s *Server) hello(w http.ResponseWriter, r *http.Request) {
 
 // bye is sent with navigator.sendBeacon, which cannot set headers, so the token travels in the query string.
 func (s *Server) bye(w http.ResponseWriter, r *http.Request) {
-	if r.URL.Query().Get("token") != s.Token {
+	if !s.authorized(r.URL.Query().Get("token")) {
 		jsonErr(w, 401, "missing or bad token")
 		return
 	}

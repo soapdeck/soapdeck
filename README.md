@@ -130,6 +130,7 @@ Running `soapdeck` opens the UI in its own application window (no tabs or addres
 
 - `-ui window` (default), `-ui browser` (a tab in your default browser, keeps running), `-ui none` (server only; `-no-open` is the same).
 - If no Chromium-family browser is found, it opens the default browser and keeps running until Ctrl+C. Set `SOAPDECK_BROWSER` to a browser executable to choose one.
+- The address works only in the window that SoapDeck opened, because other people who use the computer can reach it too. To use another browser, start with `-ui browser` or `-ui none` and open the link that ends in `#key=…` from the terminal. It works until SoapDeck stops, so don't share it.
 - On Windows the console window is closed when started by double-click; from a terminal it stays attached. The `test` and `load` subcommands never open a window.
 
 ### Where the certificate is configured

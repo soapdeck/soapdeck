@@ -129,7 +129,7 @@ func TestE2EUserInterface(t *testing.T) {
 	if err := os.WriteFile(hostile, hostileProject(soap.URL), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	runUI(t, s.Handler(), "e2e.js", hits, map[string]string{"soap": soap.URL, "wsdl": filepath.ToSlash(wsdl), "soapui": filepath.ToSlash(soapuiProject), "hostile": filepath.ToSlash(hostile)})
+	runUI(t, s, s.Handler(), "e2e.js", hits, map[string]string{"soap": soap.URL, "wsdl": filepath.ToSlash(wsdl), "soapui": filepath.ToSlash(soapuiProject), "hostile": filepath.ToSlash(hostile)})
 }
 
 // When the workspace does not load at the start, the page must not save the empty one it begins with. The database is
@@ -156,7 +156,7 @@ func TestE2EWorkspaceThatDoesNotLoad(t *testing.T) {
 
 	app, hits := s.Handler(), &hitLog{}
 	var loads atomic.Int32
-	runUI(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	runUI(t, s, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/api/workspace" {
 			hits.add(r.Method)
 			switch {
@@ -181,7 +181,7 @@ func TestE2EWorkspaceThatDoesNotLoad(t *testing.T) {
 }
 
 // runUI opens the UI of app in a browser and runs the steps in testdata/<steps> there, with cfg as window.E2E.
-func runUI(t *testing.T, app http.Handler, steps string, hits *hitLog, cfg map[string]string) {
+func runUI(t *testing.T, s *Server, app http.Handler, steps string, hits *hitLog, cfg map[string]string) {
 	t.Helper()
 	if testing.Short() || os.Getenv("SOAPDECK_E2E") == "0" {
 		t.Skip("end-to-end UI test disabled")
@@ -238,7 +238,7 @@ func runUI(t *testing.T, app http.Handler, steps string, hits *hitLog, cfg map[s
 	profile, _ := os.MkdirTemp("", "soapdeck-e2e-")
 	defer os.RemoveAll(profile) // best effort: the browser may still hold files on Windows
 	args := []string{"--headless=new", "--disable-gpu", "--no-first-run", "--no-default-browser-check", "--disable-extensions",
-		"--user-data-dir=" + profile, "--window-size=1366,900", "http://" + ln.Addr().String() + "/"}
+		"--user-data-dir=" + profile, "--window-size=1366,900", s.LaunchURL("http://" + ln.Addr().String() + "/")}
 	if os.Getenv("CI") != "" {
 		args = append([]string{"--no-sandbox"}, args...) // CI runners restrict the sandbox's namespaces
 	}
