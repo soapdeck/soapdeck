@@ -37,7 +37,10 @@ func runLoad(args []string) int {
 	jsonOut := fs.String("json", "", "write the full JSON result to this file")
 	var vars multiFlag
 	fs.Var(&vars, "var", "variable override name=value (repeatable)")
-	_ = fs.Parse(args)
+	if err := parseArgs(fs, args); err != nil {
+		fmt.Fprintln(os.Stderr, "error:", err)
+		return 2
+	}
 
 	path := *wsPath
 	if path == "" && projfile.IsProjectPath(*project) { // -project ./my-service-soapdeck
