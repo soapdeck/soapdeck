@@ -1907,7 +1907,7 @@ function importProject() {
     z.ondragover = e => { e.preventDefault(); z.classList.add('over'); };
     z.ondragleave = () => z.classList.remove('over');
     z.ondrop = e => { e.preventDefault(); z.classList.remove('over'); const f = e.dataTransfer.files[0]; if (f) useFile(f); };
-    setTimeout(() => $('#ipPath', c).focus(), 0);
+    const path = $('#ipPath', c); setTimeout(() => path.focus(), 0); // another dialog may have replaced this one by then
   });
 }
 
