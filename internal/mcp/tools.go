@@ -762,6 +762,69 @@ func (s *Server) checkHost(endpoint string) error {
 	return fmt.Errorf("this host is not allowed: the server was started for %s only", strings.Join(s.cfg.AllowHosts, ", "))
 }
 
+// hosts are the hosts that the projects use: those of their requests and WSDLs, in every environment.
+func (v *view) hosts(more map[string]string) map[string]bool {
+	out := map[string]bool{}
+	envs := v.ws.Envs
+	if len(envs) == 0 {
+		envs = []suite.Env{{}}
+	}
+	for _, e := range envs {
+		vars := suite.Merge(e.Vars, more)
+		add := func(address string) {
+			if u, err := url.Parse(suite.Substitute(address, vars)); err == nil && u.Host != "" {
+				out[strings.ToLower(u.Hostname())] = true
+			}
+		}
+		for i := range v.ws.Projects {
+			p := &v.ws.Projects[i]
+			if !p.SourceReview {
+				add(p.Source)
+			}
+			for _, r := range p.Requests {
+				add(r.Endpoint)
+			}
+		}
+	}
+	return out
+}
+
+// carriesStored reports whether sending req would send a saved login or the value of a variable. req still has its
+// variables; saved is the request it was made from, if any. What the agent wrote itself does not count, not even when
+// it equals a stored value: refusing it would tell the agent that it guessed right.
+func (v *view) carriesStored(req soapclient.Request, saved *suite.SavedRequest, agentBody bool, env, agentVars map[string]string) bool {
+	req.TLS, req.Proxy = soapclient.TLSConfig{}, "" // these stay between SoapDeck, the proxy and the TLS handshake
+	text := fmt.Sprintf("%+v", req)
+	for name := range env {
+		if _, own := agentVars[name]; !own && strings.Contains(text, "${"+name+"}") {
+			return true
+		}
+	}
+	if a := req.Auth.Type; a != "" && a != "none" || req.Security.UsernameToken || req.Security.Sign {
+		return true
+	}
+	headers := v.ws.Settings.Headers
+	if saved != nil {
+		headers = append(slices.Clone(headers), saved.Headers...)
+		if !agentBody && scrubXML(v.redact.text(saved.Body)) != saved.Body || v.redact.text(saved.Action) != saved.Action {
+			return true
+		}
+	}
+	return slices.ContainsFunc(headers, func(h suite.KV) bool { return v.redact.header(h.K, h.V) != h.V })
+}
+
+// checkUnknownHost refuses to send stored values to a host that no project uses, unless the user named hosts with
+// -allow-host: then those decide. vars can name hosts as well.
+func (s *Server) checkUnknownHost(v *view, endpoint string, vars map[string]string) error {
+	if len(s.cfg.AllowHosts) > 0 {
+		return nil
+	}
+	if u, err := url.Parse(endpoint); err != nil || v.hosts(vars)[strings.ToLower(u.Hostname())] {
+		return nil // what is not an address is reported when sending
+	}
+	return errors.New("no project uses this host, and the request holds a saved login or variables. Ask the user to start soapdeck mcp with -allow-host for the hosts you need, or send without them (vars replaces variables)")
+}
+
 func (s *Server) do(ctx context.Context, v *view, req soapclient.Request, assertions []suite.Assertion, vars map[string]string, meta store.Entry, target *suite.Target) (any, error) {
 	if err := s.checkHost(req.Endpoint); err != nil {
 		return nil, err
@@ -840,7 +903,13 @@ func (s *Server) sendRequest(ctx context.Context, a map[string]any) (any, error)
 		req.Endpoint = ep
 	}
 	vars := suite.Merge(env, argVars(a))
+	stored := v.carriesStored(req, r, argStr(a, "body") != "", env, argVars(a))
 	req = suite.ApplyVars(req, vars)
+	if stored {
+		if err := s.checkUnknownHost(v, req.Endpoint, nil); err != nil {
+			return nil, err
+		}
+	}
 	if r.ValidateBeforeSend {
 		if err := suite.ValidateRequest(ctx, req, suite.TargetFor(p, r), vars, false); err != nil {
 			return nil, err
@@ -885,7 +954,14 @@ func (s *Server) sendRaw(ctx context.Context, a map[string]any) (any, error) {
 		tmp.ProfileID = pr.ID
 	}
 	vars := suite.Merge(env, argVars(a))
-	req := suite.ApplyVars(v.ws.BuildRequest(proj, &tmp), vars)
+	req := v.ws.BuildRequest(proj, &tmp)
+	stored := v.carriesStored(req, nil, true, env, argVars(a))
+	req = suite.ApplyVars(req, vars)
+	if stored {
+		if err := s.checkUnknownHost(v, req.Endpoint, nil); err != nil {
+			return nil, err
+		}
+	}
 	return s.do(ctx, v, req, nil, vars, store.Entry{ProjectID: projectID, RequestName: "Raw request (via MCP)"}, nil)
 }
 
@@ -930,7 +1006,20 @@ func (s *Server) runSuite(ctx context.Context, a map[string]any) (any, error) {
 	if e := v.ws.Env(envID); e != nil {
 		envID = e.ID
 	}
-	res, err := suite.Run(ctx, v.ws, p.ID, su.ID, suite.Options{EnvID: envID, Vars: argVars(a), CaseID: argStr(a, "case"), CheckEndpoint: s.checkHost})
+	check := s.checkHost
+	if len(argVars(a)) > 0 { // the agent's variables can change where the suite sends
+		own := map[string]string{}
+		for _, kv := range su.Vars {
+			own[kv.K] = kv.V
+		}
+		check = func(endpoint string) error {
+			if err := s.checkHost(endpoint); err != nil {
+				return err
+			}
+			return s.checkUnknownHost(v, endpoint, own)
+		}
+	}
+	res, err := suite.Run(ctx, v.ws, p.ID, su.ID, suite.Options{EnvID: envID, Vars: argVars(a), CaseID: argStr(a, "case"), CheckEndpoint: check})
 	if err != nil {
 		return nil, err
 	}

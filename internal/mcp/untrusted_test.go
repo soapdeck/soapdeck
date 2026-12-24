@@ -230,3 +230,113 @@ func TestAgentCannotSendVariablesWithAWSDLAddress(t *testing.T) {
 		}
 	}
 }
+
+// Without -allow-host, an agent must not get saved logins and variables sent to a host that no project uses.
+func TestAgentCannotSendSecretsToAnUnknownHost(t *testing.T) {
+	var got []string
+	soap := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got = append(got, r.Host)
+		w.Header().Set("Content-Type", "text/xml")
+		fmt.Fprint(w, `<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/"><s:Body/></s:Envelope>`)
+	}))
+	defer soap.Close()
+	unknown := strings.Replace(soap.URL, "127.0.0.1", "localhost", 1)
+	const env = `<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/"><s:Body>%s</s:Body></s:Envelope>`
+	req := func(name, endpoint, body string, more map[string]any) map[string]any {
+		r := map[string]any{"id": name, "name": name, "endpoint": endpoint, "soapVersion": "1.1", "body": fmt.Sprintf(env, body)}
+		for k, v := range more {
+			r[k] = v
+		}
+		return r
+	}
+	start := func(settings map[string]any, hosts ...string) *session {
+		dir := t.TempDir()
+		db, err := store.Open(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		suite := func(id, request string, vars ...any) map[string]any {
+			return map[string]any{"id": id, "name": id, "vars": vars, "cases": []any{map[string]any{"id": "c", "name": "c", "steps": []any{map[string]any{"id": "s", "type": "request", "requestId": request}}}}}
+		}
+		b, _ := json.Marshal(map[string]any{"settings": settings, "activeEnv": "e", "envs": []any{map[string]any{"id": "e", "name": "E", "vars": map[string]any{"base": soap.URL, "pw": "p4ssw0rd"}}},
+			"projects": []any{map[string]any{"id": "p", "name": "P", "raw": true, "requests": []any{
+				req("Plain", "${base}/x", "<a/>", nil),
+				req("Login", "${base}/x", "<a/>", map[string]any{"auth": map[string]any{"type": "basic", "username": "u", "password": "p4ss"}}),
+				req("Token", "${base}/x", "<a/>", map[string]any{"security": map[string]any{"usernameToken": true, "username": "u", "password": "p4ss"}}),
+				req("Signed", "${base}/x", "<a/>", map[string]any{"security": map[string]any{"sign": true}}),
+				req("Header", "${base}/x", "<a/>", map[string]any{"headers": []any{map[string]any{"k": "X-Api-Key", "v": "abc"}}}),
+				req("Variable", "${base}/x", "<a>${pw}</a>", nil),
+				req("Suite", "${host}/x", "<a>${pw}</a>", nil)},
+				"suites": []any{suite("S", "Variable"), suite("OwnHost", "Suite", map[string]any{"k": "host", "v": unknown})}}}})
+		if err := db.SaveWorkspace(b); err != nil {
+			t.Fatal(err)
+		}
+		db.Close()
+		s, err := New(Config{DataDir: dir, AllowSend: true, AllowHosts: hosts, Version: "test"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { s.Close() })
+		return &session{t: t, s: s}
+	}
+	type args = map[string]any
+	check := func(c *session, sent bool, tool string, a args) {
+		t.Helper()
+		got = nil
+		text, _ := c.call(tool, a)
+		if (len(got) > 0) != sent || !sent && !strings.Contains(text, "-allow-host") {
+			t.Errorf("%s %v: reached %q, want sent = %v: %s", tool, a, got, sent, text)
+		}
+	}
+	open := start(nil)
+	for _, r := range []string{"Login", "Token", "Signed", "Header", "Variable"} {
+		check(open, false, "send_request", args{"project": "P", "request": r, "endpoint": unknown})
+		check(open, false, "send_request", args{"project": "P", "request": r, "vars": args{"base": unknown}})
+	}
+	check(open, false, "send_raw", args{"endpoint": unknown, "body": "<x>${pw}</x>"})
+	check(open, false, "send_raw", args{"endpoint": unknown + "/${pw}", "body": "<x/>"})
+	check(open, false, "send_raw", args{"endpoint": unknown, "body": "<x/>", "headers": args{"X": "${pw}"}})
+	check(open, false, "run_suite", args{"project": "P", "suite": "S", "vars": args{"base": unknown}})
+	check(start(args{"headers": []any{args{"k": "X-Gateway-Token", "v": "abc"}}}), false, "send_raw", args{"endpoint": unknown, "body": "<x/>"})
+
+	// what still works: hosts of the projects, requests without anything stored, and hosts that a suite names itself
+	check(open, true, "send_request", args{"project": "P", "request": "Login"})
+	check(open, true, "send_request", args{"project": "P", "request": "Variable", "endpoint": soap.URL + "/other"})
+	check(open, true, "send_request", args{"project": "P", "request": "Plain", "endpoint": unknown})
+	check(open, true, "send_raw", args{"endpoint": unknown, "body": "<x>${mine}</x>", "vars": args{"mine": "1"}})
+	check(open, true, "send_raw", args{"endpoint": unknown, "body": "<x>${pw}</x>", "vars": args{"pw": "1"}})
+	check(open, true, "run_suite", args{"project": "P", "suite": "S", "vars": args{"pw": "1"}})
+	check(open, true, "run_suite", args{"project": "P", "suite": "OwnHost"})
+	check(open, true, "run_suite", args{"project": "P", "suite": "OwnHost", "vars": args{"pw": "1"}})
+	check(start(nil, "localhost"), true, "send_request", args{"project": "P", "request": "Login", "endpoint": unknown})
+
+	// saying no must not tell the agent whether its own text is a stored value
+	if text, _ := open.call("send_raw", args{"endpoint": unknown, "body": "<x>p4ssw0rd</x>"}); !strings.Contains(text, `"status": 200`) {
+		t.Errorf("a guess was confirmed: %s", text)
+	}
+}
+
+// -allow-host must also hold when an allowed server redirects.
+func TestRedirectDoesNotLeaveTheAllowedHosts(t *testing.T) {
+	var hosts []string
+	srv := httptest.NewServer(nil)
+	defer srv.Close()
+	srv.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hosts = append(hosts, r.Host)
+		http.Redirect(w, r, strings.Replace(srv.URL, "127.0.0.1", "localhost", 1)+r.URL.Path, http.StatusTemporaryRedirect)
+	})
+	s, err := New(Config{DataDir: workspaceWithSecrets(t, srv.URL), AllowSend: true, AllowHosts: []string{"127.0.0.1"}, Version: "test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	c := &session{t: t, s: s}
+	for tool, a := range map[string]map[string]any{"send_request": {"project": "Shop", "request": "Echo"}, "run_suite": {"project": "Shop", "suite": "Smoke"}} {
+		if text, _ := c.call(tool, a); !strings.Contains(text, "redirect") || leaks(text) != nil {
+			t.Errorf("%s: %s", tool, text)
+		}
+	}
+	if all := strings.Join(hosts, " "); all == "" || strings.Contains(all, "localhost") {
+		t.Errorf("requested %q", hosts)
+	}
+}

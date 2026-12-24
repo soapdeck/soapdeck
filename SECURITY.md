@@ -26,8 +26,9 @@ These are the security properties SoapDeck aims for. A way around any of them is
 - Secrets (passwords, tokens, private keys, sensitive header values) are encrypted at rest with a key held by the operating system, and are never written to project files, bundles, history or MCP tool output.
 - Scripts in projects (test scripts, mock dispatch) run in a sandbox without file system, network, process or timer access, with time limits.
 - The HTML preview of responses runs in a sandboxed frame with scripts and remote content blocked.
-- The MCP server is read-only unless started with `-allow-send`, and only sends to hosts allowed with `-allow-host` when that is set. An address the agent gives to `load_wsdl` is held to the same hosts and never gets variables filled in.
+- The MCP server is read-only unless started with `-allow-send`, and only sends to hosts allowed with `-allow-host` when that is set. Without it, saved logins and variables only go to hosts that the projects use. An address the agent gives to `load_wsdl` is held to the same hosts and never gets variables filled in.
 - An imported project is only ever written to a folder you picked, and symbolic links inside project folders are not followed.
+- A redirect to another host, or from https to http, is not followed when sending a message.
 - Variable values are not sent to a WSDL address from an imported project before you have seen its servers and agreed.
 
 Opening a project file from someone else should never run code outside these sandboxes or send your stored secrets anywhere.
