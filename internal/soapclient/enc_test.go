@@ -27,13 +27,14 @@ func TestEncryptDecryptRoundTrip(t *testing.T) {
 		{"cbc192-oaep1-bst", "aes192-cbc", "rsa-oaep", "sha1", "bst"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			s := Security{UsernameToken: true, Username: "bob", Password: "hunter2", Encrypt: true, EncryptBody: true, EncryptUsernameToken: true,
+			s := Security{UsernameToken: true, Username: "bob-must-not-leak", Password: "hunter2", Encrypt: true, EncryptBody: true, EncryptUsernameToken: true,
 				EncryptCertPEM: r.certPEM, BlockAlg: tc.block, KeyTransport: tc.transport, OAEPDigest: tc.dig, EncKeyRef: tc.keyRef}
 			enc, err := SecureEnvelope(encReq, s, TLSConfig{}, "", "")
 			if err != nil {
 				t.Fatal(err)
 			}
-			for _, leak := range []string{"secret", "hunter2", "bob", "ns1:Pay"} {
+			// a short name like "bob" can turn up in random base64 ciphertext by chance; "-" cannot
+			for _, leak := range []string{"secret", "hunter2", "bob-must-not-leak", "ns1:Pay"} {
 				if strings.Contains(enc, leak) {
 					t.Fatalf("%q leaked into the encrypted message:\n%s", leak, enc)
 				}
@@ -45,7 +46,7 @@ func TestEncryptDecryptRoundTrip(t *testing.T) {
 			if err != nil || !res.Success || len(res.Parts) != 2 {
 				t.Fatalf("decrypt: %v %+v", err, res)
 			}
-			for _, want := range []string{"4111 &lt;secret&gt;", `a="1 &amp; 2"`, "<wsse:Username>bob</wsse:Username>", "hunter2"} {
+			for _, want := range []string{"4111 &lt;secret&gt;", `a="1 &amp; 2"`, "<wsse:Username>bob-must-not-leak</wsse:Username>", "hunter2"} {
 				if !strings.Contains(string(plain), want) {
 					t.Errorf("plaintext missing %q:\n%s", want, plain)
 				}
