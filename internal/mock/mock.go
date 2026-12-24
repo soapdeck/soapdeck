@@ -516,11 +516,24 @@ func (in *instance) choose(rt *Route, body string, root *xmldom.Node) (*Response
 		in.mu.Unlock()
 		return &rt.Responses[i], nil
 	}
+	// Conditions come first, wherever they stand: behind a response that always answers they would never be used.
+	// One that is still empty says nothing, so it answers only when there is nothing else.
+	var always, empty *Response
 	for i := range rt.Responses {
 		r := &rt.Responses[i]
+		if r.MatchType == "" {
+			if always == nil {
+				always = r
+			}
+			continue
+		}
+		if strings.TrimSpace(r.MatchValue) == "" {
+			if empty == nil {
+				empty = r
+			}
+			continue
+		}
 		switch r.MatchType {
-		case "":
-			return r, nil
 		case "xpath":
 			value, err := query.Eval(body, r.MatchValue, "xpath")
 			if err != nil {
@@ -543,7 +556,10 @@ func (in *instance) choose(rt *Route, body string, root *xmldom.Node) (*Response
 			}
 		}
 	}
-	return nil, nil
+	if always != nil {
+		return always, nil
+	}
+	return empty, nil
 }
 
 var reVar = regexp.MustCompile(`\$\{([^}]+)\}`)
