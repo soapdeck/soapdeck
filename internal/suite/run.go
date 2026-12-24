@@ -457,19 +457,25 @@ func extract(e Extract, resp *soapclient.Response) (string, bool, error) {
 	}
 }
 
+var blankLines = regexp.MustCompile(`^(?:[ \t\r]*\n)+`)
+
+// parseCSV reads the data table of a case: a header row and the values, separated by commas, semicolons or tabs.
 func parseCSV(data string) ([]map[string]string, error) {
-	data = strings.TrimSpace(data)
+	data = strings.TrimRight(strings.TrimPrefix(data, "\ufeff"), " \t\r\n") // Excel starts its CSV files with a byte order mark
+	data = blankLines.ReplaceAllString(data, "")
 	if data == "" {
 		return []map[string]string{nil}, nil
 	}
 	r := csv.NewReader(strings.NewReader(data))
-	r.LazyQuotes, r.FieldsPerRecord, r.TrimLeadingSpace = true, -1, true
+	r.LazyQuotes, r.FieldsPerRecord = true, -1
 	first := strings.SplitN(data, "\n", 2)[0]
 	if strings.Count(first, ";") > strings.Count(first, ",") {
 		r.Comma = ';'
 	} else if strings.Count(first, "\t") > strings.Count(first, ",") {
 		r.Comma = '\t'
 	}
+	tabs := r.Comma == '\t'
+	r.TrimLeadingSpace = !tabs // it would skip empty cells
 	recs, err := r.ReadAll()
 	if err != nil {
 		return nil, err
@@ -481,11 +487,14 @@ func parseCSV(data string) ([]map[string]string, error) {
 	for _, rec := range recs[1:] {
 		m := map[string]string{}
 		for i, h := range recs[0] {
+			v := ""
 			if i < len(rec) {
-				m[strings.TrimSpace(h)] = rec[i]
-			} else {
-				m[strings.TrimSpace(h)] = ""
+				v = rec[i]
 			}
+			if tabs {
+				v = strings.TrimLeft(v, " ")
+			}
+			m[strings.TrimSpace(h)] = v
 		}
 		out = append(out, m)
 	}
