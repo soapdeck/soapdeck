@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/tls"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -132,11 +133,39 @@ func NewClient(r Request, keepAlive bool) (*http.Client, error) {
 		}
 		tr.Proxy = http.ProxyURL(pu)
 	}
-	client := &http.Client{Transport: tr, Timeout: timeout, Jar: r.Jar}
+	client := &http.Client{Transport: tr, Timeout: timeout, Jar: r.Jar, CheckRedirect: sameHost}
 	if r.FollowRedirects != nil && !*r.FollowRedirects {
 		client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	}
 	return client, nil
+}
+
+// redirectError says that a redirect was not followed.
+type redirectError string
+
+func (e redirectError) Error() string { return string(e) }
+
+// sameHost follows a redirect only on the host the user chose. On another one, the message, its login and headers such
+// as X-API-Key would go to whatever the server names; from https to http they would be readable on the way.
+func sameHost(req *http.Request, via []*http.Request) error {
+	from, to := via[0].URL, req.URL
+	reason := ""
+	switch {
+	case !strings.EqualFold(from.Hostname(), to.Hostname()):
+		reason = "another host"
+	case via[len(via)-1].URL.Scheme == "https" && to.Scheme != "https":
+		reason = "an unencrypted address"
+	case len(via) >= 10:
+		return fmt.Errorf("stopped after 10 redirects")
+	default:
+		return nil
+	}
+	code := 0
+	if req.Response != nil {
+		code = req.Response.StatusCode
+	}
+	target := url.URL{Scheme: to.Scheme, Host: to.Host, Path: to.Path} // without a login or a session in the query
+	return redirectError(fmt.Sprintf("the server answered with a redirect (HTTP %d) to %s: %s. SoapDeck did not send your message there. If the address is right, use it as the endpoint", code, reason, target.String()))
 }
 
 func Send(ctx context.Context, r Request) (*Response, error) {
@@ -240,6 +269,10 @@ func Send(ctx context.Context, r Request) (*Response, error) {
 		sent["Authorization"] = "Negotiate ********"
 	}
 	resp, err := doAuth(client, req, payload, r.Auth)
+	var stopped redirectError
+	if errors.As(err, &stopped) { // without what net/http puts in front: the full address, as if it had been asked
+		return nil, stopped
+	}
 	if err != nil {
 		return nil, err
 	}

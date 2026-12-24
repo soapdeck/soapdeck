@@ -2237,7 +2237,7 @@ function editSettings() {
     ${pane('req', 'Requests', 'Used for every send, including test suites and load tests. A connection profile’s timeout wins.', `<div class="grid2">
       ${field('User-Agent', `<div class="row-inline"><input id="sua" placeholder="${esc(uaDefault)}"><button id="suar" class="small" title="Use the default">Use default</button></div>`)}
       ${field('Timeout', '<div class="row-inline"><input id="sto" type="number" min="1" max="3600" style="max-width:110px"><span class="muted">seconds</span></div>')}
-      ${field('Redirects', '<label class="check"><input type="checkbox" id="sfr"> Follow HTTP redirects (3xx)</label>')}</div>`)}
+      ${field('Redirects', '<label class="check"><input type="checkbox" id="sfr"> Follow HTTP redirects on the same host (3xx)</label>')}</div>`)}
     ${pane('hdr', 'Default headers', 'Sent with every request. A request’s own header with the same name wins, and <code>${vars}</code> work here.', '<div id="shd"></div>')}
     ${pane('ed', 'Editor and response viewer', 'How request bodies and responses are shown.', `<div class="grid2">
       ${field('Code font size', '<select id="sfs" style="max-width:140px">' + [11, 12, 13, 14, 15, 16, 18].map(n => `<option value="${n}">${n} px</option>`).join('') + '</select>')}
