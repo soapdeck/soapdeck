@@ -187,3 +187,29 @@ func TestSettingsApplyToBuiltRequests(t *testing.T) {
 		t.Fatalf("a profile's timeout must win over the default: %d", req.TimeoutSec)
 	}
 }
+
+func TestDataTables(t *testing.T) {
+	for _, c := range []struct{ name, data, want string }{
+		{"commas", "user, amount\nalice, 10\nbob,\n", `[{"amount":"10","user":"alice"},{"amount":"","user":"bob"}]`},
+		{"semicolons", "user;amount\r\nalice;1,5\r\n;2\r\n", `[{"amount":"1,5","user":"alice"},{"amount":"2","user":""}]`},
+		{"quotes", "a,b\n\"x, y\",\"say \"\"hi\"\"\"", `[{"a":"x, y","b":"say \"hi\""}]`},
+		{"a quoted space", "a,b\n\" x\",1", `[{"a":" x","b":"1"}]`},
+		{"blank lines around it", "\n  \na,b\n1,2\n\n  \n", `[{"a":"1","b":"2"}]`},
+		{"nothing", " \n\t\n", `[null]`},
+		// pasted from a spreadsheet: an empty cell is nothing between two tabs
+		{"empty cells", "user\tnote\tamount\nalice\t\t10\n\tx\t20\n\t\t30\ncarol\t\t\n\t\t\n", `[{"amount":"10","note":"","user":"alice"},{"amount":"20","note":"x","user":""},{"amount":"30","note":"","user":""},{"amount":"","note":"","user":"carol"}]`},
+		{"a column without a name", "\ta\tb\n1\t2\t3", `[{"":"1","a":"2","b":"3"}]`},
+		{"spaces around tabs", "a \t b\n1\t 2", `[{"a":"1","b":"2"}]`},
+		{"byte order mark", "\ufeffuser,amount\nalice,10", `[{"amount":"10","user":"alice"}]`},
+		{"byte order mark and quotes", "\ufeff\"user\";amount\nalice;10", `[{"amount":"10","user":"alice"}]`},
+	} {
+		rows, err := parseCSV(c.data)
+		got, _ := json.Marshal(rows)
+		if err != nil || string(got) != c.want {
+			t.Errorf("%s:\n got %s %v\nwant %s", c.name, got, err, c.want)
+		}
+	}
+	if _, err := parseCSV("a,b\n"); err == nil {
+		t.Error("a header without rows must be an error")
+	}
+}

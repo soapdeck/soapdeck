@@ -216,7 +216,7 @@ A test suite runs requests in order, passes values between them and reports what
 - **Steps** are on the right. **+ Request step** adds a saved request. Select a step to add **extractions**, which save a value from the response into a variable such as `${sum}` for later steps, and extra assertions.
 - **+ Delay**, **+ Set variables**, **+ Conditional goto**, **+ Run test case** and **+ Wait for callback** cover waiting, branching and reuse.
 - **+ Script** adds a JavaScript step that reads earlier responses, sets variables and can jump to another step. **Setup and teardown scripts** run before the first and after the last step of a case. The [scripting guide](scripting.md) has the full reference and recipes.
-- **Data-driven** runs a case once per CSV row. The header row names the variables.
+- **Data-driven** runs a case once per CSV row. The header row names the variables. Cells pasted from a spreadsheet work too.
 
 **Branching.** Say a status request returns `<status>ready</status>`. Add a **Conditional goto** after it with **XPath is true** and `//*:status = 'ready'`, jumping to the download step. When the service isn't ready yet, the next step runs instead, for example a delay and another status check. Conditions are tried in order, and the first true one wins.
 
