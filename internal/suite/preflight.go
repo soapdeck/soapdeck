@@ -40,6 +40,8 @@ func ValidateRequest(ctx context.Context, r soapclient.Request, target *Target, 
 	var err error
 	if target == nil || target.Source == "" || target.OpKey == "" && target.Operation == "" {
 		issues, err = (&wsdl.Schema{}).Envelope(body)
+	} else if target.Review {
+		return ErrSourceReview
 	} else {
 		c, e := soapclient.HTTPClient(r.TLS, r.Proxy)
 		if e != nil {

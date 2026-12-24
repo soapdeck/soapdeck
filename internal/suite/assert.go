@@ -1,6 +1,7 @@
 package suite
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 	"regexp"
@@ -43,15 +44,20 @@ func yn(b bool, y, n string) string {
 // Target names the WSDL operation a response answers, for the schema assertion.
 type Target struct {
 	Source string // the project's WSDL (path, URL or XML); ${vars} are substituted
+	Review bool   // the source is not approved yet (Project.SourceReview): do not load it
 	OpKey  string // service/port/operation
 	// Binding and Operation stand in for OpKey for imported requests not yet matched to the WSDL
 	Binding, Operation string
 	Client             *http.Client // to fetch a remote WSDL (nil: default)
 }
 
+// ErrSourceReview stops anything but the user from loading an imported WSDL address that uses ${variables}:
+// loading sends their values, which may be passwords, to that address.
+var ErrSourceReview = errors.New("the WSDL address of this imported project uses variables: open SoapDeck and choose Reload WSDL on the project to review it first")
+
 // TargetFor ties a saved request of p to its WSDL operation.
 func TargetFor(p *Project, r *SavedRequest) *Target {
-	t := &Target{Source: p.Source, OpKey: r.OpKey}
+	t := &Target{Source: p.Source, Review: p.SourceReview, OpKey: r.OpKey}
 	if r.OpHint != nil {
 		t.Binding, t.Operation = r.OpHint.Binding, r.OpHint.Operation
 	}
@@ -164,6 +170,9 @@ func isSOAP(body string) (bool, string) {
 func checkSchema(t *Target, body string, vars map[string]string) (bool, string) {
 	if t == nil || t.Source == "" || (t.OpKey == "" && t.Operation == "") {
 		return false, "this request is not tied to a WSDL operation, so there is no schema to check against"
+	}
+	if t.Review {
+		return false, ErrSourceReview.Error()
 	}
 	sch, err := wsdl.LoadSchema(Substitute(t.Source, vars), t.Client, false)
 	if err != nil {

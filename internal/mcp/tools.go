@@ -166,6 +166,9 @@ func (s *Server) load() (*view, error) {
 		}
 		var add map[string]any
 		_ = json.Unmarshal(b, &add)
+		for _, x := range asList(add["projects"]) {
+			markUnreviewed(x, top)
+		}
 		top["projects"] = mergeByID(top["projects"], add["projects"])
 		top["profiles"] = mergeByID(top["profiles"], add["profiles"])
 	}
@@ -176,6 +179,21 @@ func (s *Server) load() (*view, error) {
 	}
 	_ = json.Unmarshal(b, &v.ex)
 	return v, nil
+}
+
+// markUnreviewed flags a project folder whose WSDL address uses ${variables} when there are environments to fill
+// them from, unless the app has the same project with the same address and the user approved it there.
+func markUnreviewed(project any, top map[string]any) {
+	p, _ := project.(map[string]any)
+	if p == nil || !projfile.NeedsSourceReview(p) || len(asList(top["envs"])) == 0 {
+		return
+	}
+	for _, x := range asList(top["projects"]) {
+		if known, ok := x.(map[string]any); ok && known["id"] == p["id"] && known["source"] == p["source"] && known["sourceReview"] != true {
+			return
+		}
+	}
+	p["sourceReview"] = true
 }
 
 func mergeByID(base, add any) []any {
@@ -359,6 +377,9 @@ func (s *Server) projectDefs(v *view, p *suite.Project) (*wsdl.Definitions, erro
 	src, raw, _ := v.source(p)
 	if raw || src == "" {
 		return nil, fmt.Errorf("project %q has no WSDL (raw requests only): use list_requests", p.Name)
+	}
+	if p.SourceReview {
+		return nil, suite.ErrSourceReview
 	}
 	return s.definitions(v, p, src, v.profile(p.ProfileID), "")
 }

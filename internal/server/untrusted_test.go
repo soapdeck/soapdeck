@@ -1,0 +1,200 @@
+package server
+
+import (
+	"encoding/json"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/soapdeck/soapdeck/internal/projfile"
+)
+
+func bundle(t *testing.T, project map[string]any) string {
+	t.Helper()
+	b, err := json.Marshal(map[string]any{"format": projfile.Format, "version": projfile.Version, "project": project})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
+}
+
+type importOut struct {
+	Projects []imported `json:"projects"`
+}
+
+// A project file that names a folder must not get that folder written to or cleaned up when the UI saves.
+func TestImportedProjectCannotPickAFolder(t *testing.T) {
+	s, err := New(t.TempDir(), "tok")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { s.Close() })
+	h := s.Handler()
+	victim := t.TempDir()
+	script := filepath.Join(victim, "scripts", "build.js")
+	os.MkdirAll(filepath.Dir(script), 0o755)
+	os.WriteFile(script, []byte("mine"), 0o644)
+	project := map[string]any{"id": "p1", "name": "P", "raw": true, "file": victim,
+		"requests": []any{map[string]any{"id": "r", "name": "a", "body": "x"}}}
+
+	byPath := filepath.Join(t.TempDir(), "p"+projfile.BundleExt)
+	os.WriteFile(byPath, []byte(bundle(t, project)), 0o644)
+	for name, body := range map[string]any{
+		"uploaded": map[string]any{"content": bundle(t, project)},
+		"by path":  map[string]any{"path": byPath},
+	} {
+		var im importOut
+		if c := pcall(t, h, "POST", "/api/project/import", body, &im); c != 200 || len(im.Projects) != 1 {
+			t.Fatalf("%s: import %d %+v", name, c, im)
+		}
+		if f, ok := im.Projects[0].Project["file"]; ok {
+			t.Errorf("%s: imported project is linked to %v", name, f)
+		}
+		ws := map[string]any{"projects": []any{im.Projects[0].Project}, "profiles": []any{}, "envs": []any{}}
+		if c := pcall(t, h, "PUT", "/api/workspace", ws, nil); c != 200 {
+			t.Fatalf("%s: save %d", name, c)
+		}
+		ents, _ := os.ReadDir(victim)
+		if b, _ := os.ReadFile(script); string(b) != "mine" || len(ents) != 1 {
+			t.Fatalf("%s: the folder was changed: %q %v", name, b, ents)
+		}
+	}
+}
+
+// The WSDL address of an imported project may use ${variables}: it is marked until the user has reviewed it.
+func TestImportMarksSourceWithVariables(t *testing.T) {
+	s, err := New(t.TempDir(), "tok")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { s.Close() })
+	h := s.Handler()
+	imp := func(body map[string]any) map[string]any {
+		t.Helper()
+		var im importOut
+		if c := pcall(t, h, "POST", "/api/project/import", body, &im); c != 200 || len(im.Projects) != 1 {
+			t.Fatalf("import: %d", c)
+		}
+		return im.Projects[0].Project
+	}
+	proj := func(src string) map[string]any {
+		return map[string]any{"id": "p1", "name": "P", "source": src, "sourceReview": false, "requests": []any{}}
+	}
+	if p := imp(map[string]any{"content": bundle(t, proj("https://h/svc?wsdl"))}); p["sourceReview"] != nil {
+		t.Error("a plain address needs no review")
+	}
+	if p := imp(map[string]any{"content": bundle(t, proj("https://h/svc?p=${password}"))}); p["sourceReview"] != true {
+		t.Error("an address with variables is not marked for review")
+	}
+
+	// a folder: approved once, it stays approved until its address changes
+	dir := t.TempDir()
+	man := filepath.Join(dir, projfile.ManifestName)
+	os.WriteFile(man, []byte(bundle(t, proj("https://h/${path}"))), 0o644)
+	p := imp(map[string]any{"path": dir})
+	if p["sourceReview"] != true || p["file"] == nil {
+		t.Fatalf("folder import: %v", p)
+	}
+	reload := func(p map[string]any) map[string]any {
+		t.Helper()
+		var re imported
+		if c := pcall(t, h, "POST", "/api/project/reload", map[string]any{"project": p}, &re); c != 200 {
+			t.Fatalf("reload: %d", c)
+		}
+		return re.Project
+	}
+	if reload(p)["sourceReview"] != true {
+		t.Error("a reload must not approve the address")
+	}
+	delete(p, "sourceReview") // what the UI does after the user agrees
+	if reload(p)["sourceReview"] != nil {
+		t.Error("an approved, unchanged address asks again")
+	}
+	os.WriteFile(man, []byte(bundle(t, proj("https://elsewhere/${password}"))), 0o644)
+	if reload(p)["sourceReview"] != true {
+		t.Error("a changed address is not marked for review")
+	}
+}
+
+func TestSecurityHeaders(t *testing.T) {
+	s, err := New(t.TempDir(), "tok")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { s.Close() })
+	for _, path := range []string{"/", "/app.js", "/api/workspace"} {
+		req := httptest.NewRequest("GET", path, nil)
+		req.Host = "127.0.0.1"
+		rec := httptest.NewRecorder()
+		s.Handler().ServeHTTP(rec, req)
+		csp := rec.Header().Get("Content-Security-Policy")
+		for _, want := range []string{"default-src 'none'", "script-src 'self';", "connect-src 'self'", "frame-ancestors 'none'"} {
+			if !strings.Contains(csp, want) {
+				t.Errorf("%s: policy lacks %q: %q", path, want, csp)
+			}
+		}
+		if rec.Header().Get("X-Content-Type-Options") != "nosniff" {
+			t.Errorf("%s: no nosniff header", path)
+		}
+	}
+}
+
+// A project may name any local file as its WSDL. Saving to a folder or exporting must not copy it unless it is one.
+func TestOnlyWSDLIsCopiedIntoAProject(t *testing.T) {
+	s, err := New(t.TempDir(), "tok")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { s.Close() })
+	private := filepath.Join(t.TempDir(), "id")
+	os.WriteFile(private, []byte("private text"), 0o600)
+	project := map[string]any{"id": "p1", "name": "P", "source": private, "requests": []any{}}
+	for i := range 2 { // the second time must not take a cached answer for a good one
+		var ex struct {
+			Content  string   `json:"content"`
+			Warnings []string `json:"warnings"`
+		}
+		if c := pcall(t, s.Handler(), "POST", "/api/project/export", map[string]any{"project": project, "format": "bundle"}, &ex); c != 200 {
+			t.Fatalf("export: %d", c)
+		}
+		if strings.Contains(ex.Content, "private text") || len(ex.Warnings) == 0 {
+			t.Fatalf("export %d: %+v", i, ex)
+		}
+	}
+}
+
+// Sending from a project whose WSDL address is not approved yet must not load that address for its checks.
+func TestSendDoesNotLoadUnreviewedSource(t *testing.T) {
+	s, err := New(t.TempDir(), "tok")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { s.Close() })
+	var hits hitLog
+	soap := fakeSOAP(&hits)
+	defer soap.Close()
+	body := map[string]any{"source": soap.URL + "/hostile-wsdl?p=${pw}", "sourceReview": true, "opKey": "a/b/c", "vars": map[string]any{"pw": "x"},
+		"request":    map[string]any{"endpoint": soap.URL + "/ok", "soapVersion": "1.1", "body": `<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/"><s:Body/></s:Envelope>`},
+		"assertions": []any{map[string]any{"type": "schema"}}}
+	var out struct {
+		Assertions []struct {
+			Pass    bool   `json:"pass"`
+			Message string `json:"message"`
+		} `json:"assertions"`
+	}
+	if c := pcall(t, s.Handler(), "POST", "/api/send", body, &out); c != 200 || len(out.Assertions) != 1 || !strings.Contains(out.Assertions[0].Message, "review") {
+		t.Errorf("send: %d %+v", c, out)
+	}
+	if c := pcall(t, s.Handler(), "POST", "/api/validate", body, nil); c != 422 {
+		t.Errorf("validate: %d", c)
+	}
+	body["validateBeforeSend"] = true
+	if c := pcall(t, s.Handler(), "POST", "/api/send", body, nil); c != 422 {
+		t.Errorf("validate before send: %d", c)
+	}
+	if h := hits.all(); len(h) != 0 {
+		t.Fatalf("the address was requested: %v", h)
+	}
+}

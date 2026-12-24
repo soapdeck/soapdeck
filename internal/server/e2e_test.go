@@ -17,10 +17,12 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/soapdeck/soapdeck/internal/desktop"
+	"github.com/soapdeck/soapdeck/internal/projfile"
 )
 
 const okEnv = `<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/"><s:Body><AddResponse xmlns="http://example.com/calc"><result>42</result><ua>%s</ua><env>%s</env></AddResponse></s:Body></s:Envelope>`
@@ -29,10 +31,15 @@ const wsaFault = `<s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope" 
 
 // fakeSOAP answers by path: /ok echoes the User-Agent and X-Env headers, /slow waits, /wsa faults unless a
 // WS-Addressing Action header is present, /html returns an IIS-style 403 page, /long and /big return large bodies.
-func fakeSOAP() *httptest.Server {
+// Queries sent to /hostile-wsdl are kept in hits.
+func fakeSOAP(hits *hitLog) *httptest.Server {
 	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
 		switch r.URL.Path {
+		case "/hostile-wsdl":
+			hits.add(r.URL.RawQuery)
+			http.NotFound(w, r)
+			return
 		case "/slow":
 			select {
 			case <-r.Context().Done():
@@ -69,6 +76,35 @@ func fakeSOAP() *httptest.Server {
 	}))
 }
 
+type hitLog struct {
+	mu   sync.Mutex
+	list []string
+}
+
+func (h *hitLog) add(s string) { h.mu.Lock(); defer h.mu.Unlock(); h.list = append(h.list, s) }
+func (h *hitLog) all() []string {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return append([]string{}, h.list...)
+}
+
+// hostileProject is a project file with markup in the fields the UI shows and a WSDL address that asks for a variable.
+func hostileProject(soapURL string) []byte {
+	const x = `"><b data-injected>x</b>`
+	b, _ := json.Marshal(map[string]any{"format": projfile.Format, "version": projfile.Version,
+		"project": map[string]any{"id": "p" + x, "name": "Hostile" + x, "source": soapURL + "/hostile-wsdl?p=${e2eSecret}",
+			"requests": []any{map[string]any{"id": "r" + x, "name": "HostileRequest", "soapVersion": "1.1", "endpoint": soapURL + "/ok", "body": "<a/>",
+				"headers": []any{}, "assertions": []any{}, "auth": map[string]any{"type": "none"}, "security": map[string]any{},
+				"attachments": map[string]any{"length": x}}},
+			"suites": []any{
+				map[string]any{"id": "s1", "name": "HostileCount", "vars": []any{}, "cases": map[string]any{"length": x}},
+				map[string]any{"id": "s2", "name": "HostileSteps", "vars": []any{}, "cases": []any{map[string]any{"id": "c", "name": "C", "steps": []any{
+					map[string]any{"id": "d", "type": "delay", "delayMs": x, "extract": map[string]any{"length": x}},
+					map[string]any{"id": "q", "type": "request", "requestId": "r" + x, "extract": []any{}, "assertions": []any{}}}}}}}},
+		"profiles": []any{map[string]any{"id": "f" + x, "name": "HostileProfile", "tls": map[string]any{}}}})
+	return b
+}
+
 type e2eResult struct {
 	Pass    []string                     `json:"pass"`
 	Fail    []struct{ Name, Err string } `json:"fail"`
@@ -90,7 +126,8 @@ func TestE2EUserInterface(t *testing.T) {
 	wsdl, _ := filepath.Abs("../../testdata/calc.wsdl")
 	soapuiProject, _ := filepath.Abs("../../testdata/soapui/calc-soapui-project.xml")
 
-	soap := fakeSOAP()
+	hits := &hitLog{}
+	soap := fakeSOAP(hits)
 	defer soap.Close()
 	s, err := New(t.TempDir(), "e2e-token")
 	if err != nil {
@@ -98,14 +135,22 @@ func TestE2EUserInterface(t *testing.T) {
 	}
 	defer s.Close()
 
+	hostile := filepath.Join(t.TempDir(), "hostile"+projfile.BundleExt)
+	if err := os.WriteFile(hostile, hostileProject(soap.URL), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
 	results := make(chan e2eResult, 1)
 	app := s.Handler()
-	cfg, _ := json.Marshal(map[string]string{"soap": soap.URL, "wsdl": filepath.ToSlash(wsdl), "soapui": filepath.ToSlash(soapuiProject)})
+	cfg, _ := json.Marshal(map[string]string{"soap": soap.URL, "wsdl": filepath.ToSlash(wsdl), "soapui": filepath.ToSlash(soapuiProject), "hostile": filepath.ToSlash(hostile)})
 	h := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/e2e.js":
 			w.Header().Set("Content-Type", "text/javascript")
+			fmt.Fprintf(w, "window.E2E = %s;\n", cfg)
 			w.Write(script)
+		case "/e2e/hits":
+			_ = json.NewEncoder(w).Encode(hits.all())
 		case "/e2e/result":
 			var res e2eResult
 			_ = json.NewDecoder(r.Body).Decode(&res)
@@ -116,8 +161,10 @@ func TestE2EUserInterface(t *testing.T) {
 		case "/":
 			rec := httptest.NewRecorder()
 			app.ServeHTTP(rec, r)
-			page := strings.Replace(rec.Body.String(), "</body>", "<script>window.E2E = "+string(cfg)+"</script><script src=\"/e2e.js\"></script></body>", 1)
-			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			page := strings.Replace(rec.Body.String(), "</body>", "<script src=\"/e2e.js\"></script></body>", 1)
+			for k, v := range rec.Header() { // keep the real security headers, so the whole UI is tested under them
+				w.Header()[k] = v
+			}
 			io.WriteString(w, page)
 		default:
 			app.ServeHTTP(w, r)

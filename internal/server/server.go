@@ -126,7 +126,21 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/api/mock/start", api(s.mockStart))
 	mux.HandleFunc("/api/mock/stop", api(s.mockStop))
 	mux.HandleFunc("/api/mock/status", api(s.mockStatus))
-	return hostGuard(mux)
+	return hostGuard(secureHeaders(mux))
+}
+
+// contentPolicy lets the UI run only its own script files and talk only to its own server, so markup that slips
+// into a page from a project, WSDL or response cannot run code or load anything. Styles are set inline.
+const contentPolicy = "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; " +
+	"font-src 'self' data:; connect-src 'self'; frame-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+
+func secureHeaders(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Security-Policy", contentPolicy)
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("Referrer-Policy", "no-referrer")
+		next.ServeHTTP(w, r)
+	})
 }
 
 // hostGuard blocks DNS-rebinding: only loopback Host headers are served.
@@ -227,9 +241,10 @@ type sendIn struct {
 	Vars       map[string]string  `json:"vars"`
 	Assertions []suite.Assertion  `json:"assertions"`
 	// Source and OpKey tie the request to its WSDL operation (for the schema assertion)
-	Source string `json:"source"`
-	OpKey  string `json:"opKey"`
-	Meta   struct {
+	Source       string `json:"source"`
+	SourceReview bool   `json:"sourceReview"`
+	OpKey        string `json:"opKey"`
+	Meta         struct {
 		ProjectID string `json:"projectId"`
 		RequestID string `json:"requestId"`
 		Name      string `json:"name"`
@@ -247,7 +262,7 @@ func (s *Server) validateRequest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	req := suite.ApplyVars(in.Request, in.Vars)
-	if err := suite.ValidateRequest(r.Context(), req, &suite.Target{Source: in.Source, OpKey: in.OpKey}, in.Vars, true); err != nil {
+	if err := suite.ValidateRequest(r.Context(), req, &suite.Target{Source: in.Source, Review: in.SourceReview, OpKey: in.OpKey}, in.Vars, true); err != nil {
 		jsonErr(w, 422, err.Error())
 		return
 	}
@@ -268,7 +283,7 @@ func (s *Server) send(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Minute)
 	defer cancel()
 	if in.Validate {
-		if err := suite.ValidateRequest(ctx, req, &suite.Target{Source: in.Source, OpKey: in.OpKey}, in.Vars, false); err != nil {
+		if err := suite.ValidateRequest(ctx, req, &suite.Target{Source: in.Source, Review: in.SourceReview, OpKey: in.OpKey}, in.Vars, false); err != nil {
 			jsonErr(w, 422, err.Error())
 			return
 		}
@@ -289,7 +304,7 @@ func (s *Server) send(w http.ResponseWriter, r *http.Request) {
 	if record {
 		s.addHistory(h, keep)
 	}
-	jsonOut(w, map[string]any{"response": resp, "assertions": suite.EvalAssertionsFor(in.Assertions, resp, in.Vars, &suite.Target{Source: in.Source, OpKey: in.OpKey})})
+	jsonOut(w, map[string]any{"response": resp, "assertions": suite.EvalAssertionsFor(in.Assertions, resp, in.Vars, &suite.Target{Source: in.Source, Review: in.SourceReview, OpKey: in.OpKey})})
 }
 
 type probeIn struct {
