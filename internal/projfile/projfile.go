@@ -163,23 +163,32 @@ func restore(dst, old any, field string) {
 		if !ok {
 			return
 		}
-		byID := map[string]any{}
-		for _, e := range o {
-			if m, ok := e.(map[string]any); ok && str(m, "id") != "" {
-				byID[str(m, "id")] = m
-			}
-		}
+		counterpart := counterparts(o)
 		for i, e := range d {
-			if m, ok := e.(map[string]any); ok && str(m, "id") != "" {
-				if om, ok := byID[str(m, "id")]; ok {
-					restore(m, om, field)
-				}
-				continue
-			}
-			if i < len(o) {
-				restore(e, o[i], field)
+			if c := counterpart(e, i); c != nil {
+				restore(e, c, field)
 			}
 		}
+	}
+}
+
+// counterparts returns a function that finds the item of old that e, at position i of a new list, is a later version of:
+// the one with the same "id", or for items without one the item at the same position.
+func counterparts(old []any) func(e any, i int) any {
+	byID := map[string]any{}
+	for _, o := range old {
+		if m, ok := o.(map[string]any); ok && str(m, "id") != "" {
+			byID[str(m, "id")] = m
+		}
+	}
+	return func(e any, i int) any {
+		if m, ok := e.(map[string]any); ok && str(m, "id") != "" {
+			return byID[str(m, "id")]
+		}
+		if i < len(old) {
+			return old[i]
+		}
+		return nil
 	}
 }
 

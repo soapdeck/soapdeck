@@ -340,6 +340,7 @@ button.primary:disabled{opacity:.85;cursor:progress}
 .tip{display:flex;gap:var(--s2);align-items:flex-start;margin:0 0 8px;padding:var(--s2) var(--s3);border:1px solid color-mix(in srgb,var(--warn) 45%,var(--line));border-radius:var(--r);background:color-mix(in srgb,var(--warn) 10%,var(--bg2));color:var(--fg)}
 .tip .ic{color:var(--warn);margin-top:2px}
 .tip button{margin-top:var(--s2)}
+.moved{list-style:none;margin:0 0 var(--s3);padding:0;border:1px solid var(--line);border-radius:var(--r)}.moved li{padding:var(--s2) var(--s3);overflow-wrap:anywhere}.moved li+li{border-top:1px solid var(--line)}
 .strip .name{min-width:60px}
 .strip button{flex:none}
 button.pv-off{opacity:.45!important}

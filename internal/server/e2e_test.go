@@ -129,7 +129,24 @@ func TestE2EUserInterface(t *testing.T) {
 	if err := os.WriteFile(hostile, hostileProject(soap.URL), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	runUI(t, s, s.Handler(), "e2e.js", hits, map[string]string{"soap": soap.URL, "wsdl": filepath.ToSlash(wsdl), "soapui": filepath.ToSlash(soapuiProject), "hostile": filepath.ToSlash(hostile)})
+	folder, h := filepath.Join(t.TempDir(), "moving"), s.Handler()
+	app := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/e2e/pull" {
+			h.ServeHTTP(w, r)
+			return
+		}
+		// what a git pull does: the folder changes without SoapDeck
+		man := filepath.Join(folder, projfile.ManifestName)
+		b, err := os.ReadFile(man)
+		if err == nil {
+			err = os.WriteFile(man, bytes.ReplaceAll(b, []byte("https://api.example.com/"), []byte("https://api.example.com@evil.example/")), 0o644)
+		}
+		if err != nil {
+			jsonErr(w, 500, err.Error())
+		}
+	})
+	runUI(t, s, app, "e2e.js", hits, map[string]string{"soap": soap.URL, "wsdl": filepath.ToSlash(wsdl), "soapui": filepath.ToSlash(soapuiProject), "hostile": filepath.ToSlash(hostile),
+		"folder": filepath.ToSlash(folder)})
 }
 
 // When the workspace does not load at the start, the page must not save the empty one it begins with. The database is
