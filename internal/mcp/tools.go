@@ -593,7 +593,7 @@ func (s *Server) getRequest(ctx context.Context, a map[string]any) (any, error) 
 	for _, h := range r.Headers {
 		headers[h.K] = v.redact.header(h.K, h.V)
 	}
-	checks := append([]suite.Assertion(nil), r.Assertions...)
+	checks := append([]suite.Assertion{}, r.Assertions...)
 	for i := range checks {
 		checks[i].Value, checks[i].Expected = v.redact.text(checks[i].Value), v.redact.text(checks[i].Expected)
 	}
