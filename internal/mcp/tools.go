@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/soapdeck/soapdeck/internal/codegen"
+	"github.com/soapdeck/soapdeck/internal/jsonx"
 	"github.com/soapdeck/soapdeck/internal/projfile"
 	"github.com/soapdeck/soapdeck/internal/soapclient"
 	"github.com/soapdeck/soapdeck/internal/store"
@@ -181,7 +182,7 @@ func (s *Server) load() (*view, error) {
 	}
 	b, _ := json.Marshal(top)
 	v := &view{ws: &suite.Workspace{}}
-	if err := json.Unmarshal(b, v.ws); err != nil {
+	if err := jsonx.Unmarshal(b, v.ws); err != nil {
 		return nil, err
 	}
 	_ = json.Unmarshal(b, &v.ex)

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/soapdeck/soapdeck/internal/jsonx"
 	"github.com/soapdeck/soapdeck/internal/soapclient"
 	"github.com/soapdeck/soapdeck/internal/wsdl"
 )
@@ -39,7 +40,7 @@ type mockSign struct {
 func FromProject(id string, raw json.RawMessage, d *wsdl.Definitions) (Config, error) {
 	pm := ProjectMock{Bind: "127.0.0.1", Path: "/"}
 	if len(raw) > 0 && string(raw) != "null" {
-		if err := json.Unmarshal(raw, &pm); err != nil {
+		if err := jsonx.Unmarshal(raw, &pm); err != nil {
 			return Config{}, fmt.Errorf("mock settings: %w", err)
 		}
 	}

@@ -22,6 +22,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/soapdeck/soapdeck/internal/jsonx"
 	"github.com/soapdeck/soapdeck/internal/loadtest"
 	"github.com/soapdeck/soapdeck/internal/mock"
 	"github.com/soapdeck/soapdeck/internal/soapclient"
@@ -221,7 +222,7 @@ func (s *Server) loadWSDL(w http.ResponseWriter, r *http.Request) {
 		Proxy  string               `json:"proxy"`
 		Vars   map[string]string    `json:"vars"`
 	}
-	if err := json.NewDecoder(io.LimitReader(r.Body, 32<<20)).Decode(&in); err != nil {
+	if err := jsonx.Decode(io.LimitReader(r.Body, 32<<20), &in); err != nil {
 		jsonErr(w, 400, err.Error())
 		return
 	}
@@ -270,7 +271,7 @@ type sendIn struct {
 
 func (s *Server) validateRequest(w http.ResponseWriter, r *http.Request) {
 	var in sendIn
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<20)).Decode(&in); err != nil {
+	if err := jsonx.Decode(http.MaxBytesReader(w, r.Body, 64<<20), &in); err != nil {
 		jsonErr(w, 400, err.Error())
 		return
 	}
@@ -284,7 +285,7 @@ func (s *Server) validateRequest(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) send(w http.ResponseWriter, r *http.Request) {
 	var in sendIn
-	if err := json.NewDecoder(io.LimitReader(r.Body, 64<<20)).Decode(&in); err != nil {
+	if err := jsonx.Decode(io.LimitReader(r.Body, 64<<20), &in); err != nil {
 		jsonErr(w, 400, err.Error())
 		return
 	}
@@ -330,7 +331,7 @@ type probeIn struct {
 // tlsProbe tests a connection and reports what the server presented and why a handshake would fail.
 func (s *Server) tlsProbe(w http.ResponseWriter, r *http.Request) {
 	var in probeIn
-	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&in); err != nil {
+	if err := jsonx.Decode(io.LimitReader(r.Body, 1<<20), &in); err != nil {
 		jsonErr(w, 400, err.Error())
 		return
 	}
@@ -386,7 +387,7 @@ func (s *Server) historyH(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) mockStart(w http.ResponseWriter, r *http.Request) {
 	var cfg mock.Config
-	if err := json.NewDecoder(io.LimitReader(r.Body, 32<<20)).Decode(&cfg); err != nil || cfg.ID == "" {
+	if err := jsonx.Decode(io.LimitReader(r.Body, 32<<20), &cfg); err != nil || cfg.ID == "" {
 		jsonErr(w, 400, "bad mock config")
 		return
 	}
@@ -422,7 +423,7 @@ func (s *Server) suiteRun(w http.ResponseWriter, r *http.Request) {
 		EnvID     string            `json:"envId"`
 		Vars      map[string]string `json:"vars"`
 	}
-	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&in); err != nil {
+	if err := jsonx.Decode(io.LimitReader(r.Body, 1<<20), &in); err != nil {
 		jsonErr(w, 400, err.Error())
 		return
 	}
@@ -456,7 +457,7 @@ func (s *Server) loadRun(w http.ResponseWriter, r *http.Request) {
 		Vars      map[string]string `json:"vars"`
 		Config    loadtest.Config   `json:"config"`
 	}
-	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&in); err != nil {
+	if err := jsonx.Decode(io.LimitReader(r.Body, 1<<20), &in); err != nil {
 		jsonErr(w, 400, err.Error())
 		return
 	}
