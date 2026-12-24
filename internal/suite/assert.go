@@ -203,30 +203,3 @@ func faultText(r *soapclient.Response) string {
 	}
 	return strings.TrimSpace(r.Fault.Code + " " + r.Fault.Reason)
 }
-
-// evalXPath understands "path" (exists), "path = value" and "path != value".
-func evalXPath(body, v string) (bool, string) {
-	op, i := "", -1
-	if j := strings.Index(v, "!="); j >= 0 {
-		op, i = "!=", j
-	} else if j := strings.Index(v, "="); j >= 0 {
-		op, i = "=", j
-	}
-	path, want := v, ""
-	if i >= 0 {
-		path, want = strings.TrimSpace(v[:i]), strings.Trim(strings.TrimSpace(v[i+len(op):]), `"'`)
-	}
-	got, found, err := SelectText(body, path)
-	switch {
-	case err != nil:
-		return false, err.Error()
-	case !found:
-		return op == "!=", "no node matches " + path
-	case op == "":
-		return true, "node exists"
-	case op == "=":
-		return got == want, fmt.Sprintf("value is %q", got)
-	default:
-		return got != want, fmt.Sprintf("value is %q", got)
-	}
-}
