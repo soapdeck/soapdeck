@@ -169,7 +169,7 @@ Passwords, bearer tokens, PKCS#12 and key passwords, inline private keys, enviro
 | Linux | your desktop keyring (Secret Service: GNOME Keyring, KWallet) through `secret-tool`, when installed |
 | otherwise | `secret.key` next to the database (mode 0600): protects copies of the database, not against someone who can read your files |
 
-Settings shows which one is in use. A database copied to another machine or user account opens normally, but its secrets read as empty and SoapDeck says how many to enter again. Databases from earlier versions are encrypted the first time they are opened. Plain-text UsernameToken passwords are also blanked in stored history. Project files and bundles never contain secrets at all (see above).
+Settings shows which one is in use. When the key cannot be read (the keyring is locked, or the database was copied from another machine or user account), SoapDeck opens normally, says how many secrets it cannot decrypt, and treats them as empty. It keeps the encrypted values until you enter them again or choose **Forget them** in Settings, so they are back once you unlock the keyring and restart SoapDeck. Databases from earlier versions are encrypted the first time they are opened. Plain-text UsernameToken passwords are also blanked in stored history. Project files and bundles never contain secrets at all (see above).
 
 ## Settings
 **Settings → Settings** holds the app-wide preferences, grouped into Requests, Default headers, Editor, History and Stored secrets. They are stored in the database with the workspace.

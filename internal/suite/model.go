@@ -24,6 +24,7 @@ type Workspace struct {
 	Envs            []Env          `json:"envs"`
 	ActiveEnv       string         `json:"activeEnv"`
 	Settings        Settings       `json:"settings"`
+	LostSecrets     int            `json:"-"` // stored secrets that cannot be decrypted right now; they read as empty
 }
 
 // Settings are the app-wide preferences. The request defaults apply to every send, including suites and load tests.

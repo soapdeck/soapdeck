@@ -12,7 +12,6 @@ import (
 
 	"github.com/soapdeck/soapdeck/internal/mock"
 	"github.com/soapdeck/soapdeck/internal/projfile"
-	"github.com/soapdeck/soapdeck/internal/store"
 	"github.com/soapdeck/soapdeck/internal/suite"
 	"github.com/soapdeck/soapdeck/internal/wsdl"
 )
@@ -38,7 +37,7 @@ func runMock(args []string) int {
 		base, _ := os.UserConfigDir()
 		wp = filepath.Join(base, "soapdeck", "workspace.json")
 	}
-	ws, err := store.LoadWorkspace(wp)
+	ws, err := loadWorkspace(wp)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "error:", err)
 		return 2

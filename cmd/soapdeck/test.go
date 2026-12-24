@@ -11,7 +11,6 @@ import (
 	"strings"
 
 	"github.com/soapdeck/soapdeck/internal/projfile"
-	"github.com/soapdeck/soapdeck/internal/store"
 	"github.com/soapdeck/soapdeck/internal/suite"
 )
 
@@ -43,7 +42,7 @@ func runTests(args []string) int {
 		base, _ := os.UserConfigDir()
 		path = filepath.Join(base, "soapdeck", "workspace.json")
 	}
-	ws, err := store.LoadWorkspace(path)
+	ws, err := loadWorkspace(path)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "error:", err)
 		return 2

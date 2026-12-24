@@ -45,6 +45,7 @@ func runMCP(args []string) int {
 		return 1
 	}
 	defer s.Close()
+	warnLostSecrets(s.LostSecrets())
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
 	mode := "read only"

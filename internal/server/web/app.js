@@ -2257,7 +2257,15 @@ function editSettings() {
     $('#shc', c).onclick = async () => { if (!confirm('Delete ALL stored history?')) return; await api('history', { method: 'DELETE' }); toast('History cleared'); };
     $('#sreset', c).onclick = () => { if (!confirm('Restore all settings to their defaults?')) return; ws.settings = { ...DEF_SETTINGS, headers: [] }; applyUiSettings(); save(); editSettings(); };
     $('#sok', c).onclick = () => { closeModal(); renderEditor(); };
-    api('secrets').then(r => { const el = $('#ssec', c); if (el) el.innerHTML = secretsText(r); }).catch(() => { });
+    const showSecrets = r => {
+      const el = $('#ssec', c); if (!el) return;
+      el.innerHTML = secretsText(r);
+      if (r.lost) $('#sforget', el).onclick = async () => {
+        if (!confirm(`Forget ${plural(r.lost, 'saved secret')}? This cannot be undone, not even when the key can be read again.`)) return;
+        try { showSecrets(await api('secrets', { method: 'DELETE' })); toast('Forgotten'); } catch (e) { toast(e.message, true); }
+      };
+    };
+    api('secrets').then(showSecrets).catch(() => { });
   });
 }
 const SECRET_STORES = {
@@ -2268,7 +2276,7 @@ const SECRET_STORES = {
 };
 function secretsText(r) {
   return `Passwords, tokens, private keys, environment variable values and Authorization headers are stored encrypted. ${SECRET_STORES[r.backend] || esc(r.backend)}` +
-    (r.lost ? ` <span class="err">${plural(r.lost, 'value')} could not be decrypted (the database came from another machine or account): enter them again.</span>` : '');
+    (r.lost ? `<br><br><span class="err">${plural(r.lost, 'saved secret')} cannot be decrypted right now, because the key cannot be read.</span> SoapDeck keeps them. If your keyring is locked, unlock it and restart SoapDeck. If the database came from another computer or account, enter them again. <button id="sforget" class="small">Forget them…</button>` : '');
 }
 
 // ---------- history (stored in the local database) ----------
@@ -2378,7 +2386,7 @@ document.addEventListener('keydown', e => {
   applyUiSettings(); renderEnvSel(); renderTree(); renderTabs(); renderEditor();
   for (const p of ws.projects) loadModel(p);
   refreshLinkStatus();
-  api('secrets').then(r => { if (r.lost) toast(`${plural(r.lost, 'saved secret')} could not be decrypted (the database came from another machine or user account). Enter them again; see Settings.`, true); }).catch(() => { });
+  api('secrets').then(r => { if (r.lost) toast(`${plural(r.lost, 'saved secret')} cannot be decrypted right now and will be sent empty. SoapDeck keeps them; see Settings, Stored secrets.`, true); }).catch(() => { });
 })();
 
 // Tell the server this page is open; the desktop shell exits when its last page goes away.

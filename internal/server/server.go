@@ -117,10 +117,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/api/project/import", api(s.projectImport))
 	mux.HandleFunc("/api/project/reload", api(s.projectReload))
 	mux.HandleFunc("/api/project/status", api(s.projectStatus))
-	mux.HandleFunc("/api/secrets", api(func(w http.ResponseWriter, r *http.Request) {
-		_, _ = s.DB.Workspace() // refresh the count of values that could not be decrypted
-		jsonOut(w, map[string]any{"backend": s.DB.SecretsBackend(), "lost": s.DB.LostSecrets()})
-	}))
+	mux.HandleFunc("/api/secrets", api(s.secretsH))
 	mux.HandleFunc("/api/suite/run", api(s.suiteRun))
 	mux.HandleFunc("/api/load/run", api(s.loadRun))
 	mux.HandleFunc("/api/mock/start", api(s.mockStart))
@@ -195,6 +192,22 @@ func (s *Server) workspace(w http.ResponseWriter, r *http.Request) {
 	default:
 		jsonErr(w, 405, "method not allowed")
 	}
+}
+
+// secretsH says where the key for the stored secrets lives and how many of them cannot be decrypted. DELETE drops those.
+func (s *Server) secretsH(w http.ResponseWriter, r *http.Request) {
+	switch r.Method {
+	case http.MethodGet:
+	case http.MethodDelete:
+		if err := s.DB.DropLostSecrets(); err != nil {
+			jsonErr(w, 500, err.Error())
+			return
+		}
+	default:
+		jsonErr(w, 405, "method not allowed")
+		return
+	}
+	jsonOut(w, map[string]any{"backend": s.DB.SecretsBackend(), "lost": s.DB.LostSecrets()})
 }
 
 func httpClient(t soapclient.TLSConfig, proxy string) (*http.Client, error) {
