@@ -44,12 +44,23 @@ type Manifest struct {
 	SecretsRemoved []string `json:"secretsRemoved,omitempty"`
 }
 
-// secretHeaderValue reports whether m is a {k, v} header carrying a literal credential (not a ${variable}).
-func secretHeaderValue(m map[string]any) bool {
+// secretItem says what m is when it is a {k, v} header or variable that carries a literal credential (not just a
+// ${variable}). field is the name of the list it is in. Names of variables are chosen freely, so fewer of them count.
+func secretItem(field string, m map[string]any) string {
 	k, _ := m["k"].(string)
 	v, _ := m["v"].(string)
-	return k != "" && v != "" && secrets.IsSecretHeader(k) && !strings.Contains(v, "${")
+	if field == "vars" || field == "set" {
+		if secrets.IsSecretName(k) && secrets.Literal(v) && v != "true" && v != "false" {
+			return "variable"
+		}
+	} else if secrets.SecretHeader(k, v) {
+		return "header"
+	}
+	return ""
 }
+
+// scripts are code: they are never changed.
+var scripts = map[string]bool{"script": true, "setupScript": true, "teardownScript": true}
 
 // transient fields are local state that does not belong in a shared file. They are dropped on export and
 // ignored on import: "file" is the folder SoapDeck writes the project to, so a file must never choose it, and
@@ -80,28 +91,31 @@ func list(m map[string]any, k string) []any { l, _ := m[k].([]any); return l }
 var placeholder = regexp.MustCompile(`^\$\{[\w.-]+\}$`)
 
 // StripSecrets blanks every secret value in v (in place) and returns where they were, as readable paths.
-func StripSecrets(v any, at string) []string {
+func StripSecrets(v any, at string) []string { return strip(v, at, "") }
+
+func strip(v any, at, field string) []string {
 	var found []string
 	switch t := v.(type) {
 	case map[string]any:
-		if secretHeaderValue(t) {
-			found = append(found, at+".header "+t["k"].(string))
+		if kind := secretItem(field, t); kind != "" {
+			found = append(found, at+"."+kind+" "+t["k"].(string))
 			t["v"] = ""
 		}
-		keys := make([]string, 0, len(t))
-		for k := range t {
-			keys = append(keys, k)
-		}
-		sort.Strings(keys)
-		for _, k := range keys {
+		for _, k := range sortedKeys(t) {
 			if s, ok := t[k].(string); ok && secrets.IsSecretKey(k) {
 				if s != "" && !placeholder.MatchString(s) {
 					found = append(found, at+"."+k)
 					delete(t, k)
 				}
 				continue
+			} else if ok && !scripts[k] {
+				if out := secrets.StripText(k, s); out != s {
+					found = append(found, at+"."+k)
+					t[k] = out
+				}
+				continue
 			}
-			found = append(found, StripSecrets(t[k], at+"."+k)...)
+			found = append(found, strip(t[k], at+"."+k, k)...)
 		}
 	case []any:
 		for i, e := range t {
@@ -109,7 +123,7 @@ func StripSecrets(v any, at string) []string {
 			if m, ok := e.(map[string]any); ok && str(m, "name") != "" {
 				label = str(m, "name")
 			}
-			found = append(found, StripSecrets(e, fmt.Sprintf("%s[%s]", at, label))...)
+			found = append(found, strip(e, fmt.Sprintf("%s[%s]", at, label), field)...)
 		}
 	}
 	return found
@@ -117,14 +131,16 @@ func StripSecrets(v any, at string) []string {
 
 // RestoreSecrets copies secret values from old into dst wherever dst has none, matching list items by "id"
 // (or position). Reloading a project from its folder uses it, so local passwords survive a git pull.
-func RestoreSecrets(dst, old any) {
+func RestoreSecrets(dst, old any) { restore(dst, old, "") }
+
+func restore(dst, old any, field string) {
 	switch d := dst.(type) {
 	case map[string]any:
 		o, ok := old.(map[string]any)
 		if !ok {
 			return
 		}
-		if dk, _ := d["k"].(string); dk != "" && dk == o["k"] && d["v"] == "" && secretHeaderValue(o) {
+		if dk, _ := d["k"].(string); dk != "" && dk == o["k"] && d["v"] == "" && secretItem(field, o) != "" {
 			d["v"] = o["v"]
 		}
 		for k, ov := range o {
@@ -134,8 +150,12 @@ func RestoreSecrets(dst, old any) {
 				}
 				continue
 			}
-			if dv, ok := d[k]; ok {
-				RestoreSecrets(dv, ov)
+			if ds, isStr := d[k].(string); isStr {
+				if s, _ := ov.(string); s != "" && !scripts[k] {
+					d[k] = secrets.RestoreText(k, ds, s)
+				}
+			} else if dv, ok := d[k]; ok {
+				restore(dv, ov, k)
 			}
 		}
 	case []any:
@@ -152,12 +172,12 @@ func RestoreSecrets(dst, old any) {
 		for i, e := range d {
 			if m, ok := e.(map[string]any); ok && str(m, "id") != "" {
 				if om, ok := byID[str(m, "id")]; ok {
-					RestoreSecrets(m, om)
+					restore(m, om, field)
 				}
 				continue
 			}
 			if i < len(o) {
-				RestoreSecrets(e, o[i])
+				restore(e, o[i], field)
 			}
 		}
 	}
@@ -191,6 +211,45 @@ func Build(project map[string]any, profiles []map[string]any) *Manifest {
 		}
 	}
 	return m
+}
+
+// LeftIn names the places in a project that look like they hold a secret, but where taking it out would change what the
+// project does: data tables and the messages of the service itself.
+func (m *Manifest) LeftIn() []string {
+	var out []string
+	var walk func(v any, name string)
+	walk = func(v any, name string) {
+		switch t := v.(type) {
+		case map[string]any:
+			if n := str(t, "name"); n != "" {
+				name = n
+			}
+			if c := secrets.SecretColumn(str(t, "data")); c != "" {
+				out = append(out, fmt.Sprintf("The data table of “%s” has a column “%s”. Its values are in the file.", name, c))
+			}
+			if secrets.Holds("body", str(t, "body")) {
+				out = append(out, fmt.Sprintf("The message of “%s” seems to hold a password or token. Use a ${variable} to keep it out of the file.", name))
+			}
+			for _, k := range sortedKeys(t) {
+				walk(t[k], name)
+			}
+		case []any:
+			for _, e := range t {
+				walk(e, name)
+			}
+		}
+	}
+	walk(m.Project, "")
+	return out
+}
+
+func sortedKeys(m map[string]any) []string {
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	return keys
 }
 
 func isRemote(s string) bool {

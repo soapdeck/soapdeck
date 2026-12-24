@@ -26,7 +26,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"regexp"
 	"strings"
 	"sync"
 	"testing"
@@ -306,18 +305,14 @@ var secretKeys = map[string]bool{
 	"pkcs12Password": true,
 }
 
-var secretHeader = regexp.MustCompile(`(?i)^(authorization|proxy-authorization|cookie|x-api-key|api-key|apikey|x-auth-token|x-access-token)$`)
-
 // IsSecretKey reports whether a JSON field of this name holds a secret.
 func IsSecretKey(k string) bool { return secretKeys[k] }
-
-// IsSecretHeader reports whether an HTTP header of this name usually carries a credential.
-func IsSecretHeader(name string) bool { return secretHeader.MatchString(strings.TrimSpace(name)) }
 
 // walk calls f on every secret string in a decoded JSON document and stores what it returns.
 //   - fields named like passwords, tokens and private keys
 //   - the values of an environment's "vars" object (variables often hold passwords)
-//   - the value of a {k, v} header whose name carries credentials (Authorization, X-API-Key, ...)
+//   - the value of a {k, v} header or variable whose name says so (Authorization, X-API-Key, password, ...)
+//   - addresses, messages and data tables that have a secret in them, as a whole
 func walk(v any, f func(string) string) {
 	switch t := v.(type) {
 	case map[string]any:
@@ -329,7 +324,7 @@ func walk(v any, f func(string) string) {
 		for k, x := range t {
 			switch xv := x.(type) {
 			case string:
-				if secretKeys[k] {
+				if secretKeys[k] || Holds(k, xv) {
 					t[k] = f(xv)
 				}
 			case map[string]any:

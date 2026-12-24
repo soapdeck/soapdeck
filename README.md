@@ -68,7 +68,9 @@ A project can live in a folder you commit to git. Click the folder icon on a pro
 
 After that, every change is written to the folder. If the folder changes outside SoapDeck (for example after a `git pull`), the project shows a **changed** badge and SoapDeck stops writing to it until you click **Reload from folder**.
 
-**Secrets are never written**: passwords, bearer tokens, PKCS#12 passwords and private keys stay in your local SoapDeck. `soapdeck.json` lists where secrets were left out, so a teammate knows what to fill in; better still, use `${variables}` from an environment. Reloading keeps your local secrets.
+**Secrets are left out**: passwords, bearer tokens, PKCS#12 passwords and private keys stay in your local SoapDeck. So do headers, suite variables and **Set** steps with names such as `X-Api-Key` or `password`, passwords and keys in addresses, and the password of a UsernameToken typed into a message. `soapdeck.json` lists where secrets were left out, so a teammate knows what to fill in; better still, use `${variables}` from an environment. Reloading keeps your local secrets.
+
+Scripts, data tables and the service's own fields in a message (such as `<pin>`) are written as they are, because the project wouldn't work without them. SoapDeck warns you when a table or message seems to hold a password.
 
 **Download project file** saves everything as one `.soapdeck.json` file, to send to someone or attach to a ticket.
 
@@ -163,7 +165,7 @@ SoapDeck stores workspaces, code templates and request history in `soapdeck.db` 
 - `soapdeck test` and `soapdeck load` read the same database when the `-workspace` file does not exist.
 
 ## Secrets
-Passwords, bearer tokens, PKCS#12 and key passwords, inline private keys, environment variable values, and the values of Authorization-style headers (Authorization, Cookie, X-API-Key and similar) are stored **encrypted** in the database (AES-256-GCM). The key is kept by the operating system:
+Passwords, bearer tokens, PKCS#12 and key passwords, inline private keys, environment variable values, and headers or suite variables with names like Authorization, X-API-Key or password are stored **encrypted** in the database (AES-256-GCM). The key is kept by the operating system:
 
 | System | Where the key lives |
 |---|---|
@@ -172,7 +174,9 @@ Passwords, bearer tokens, PKCS#12 and key passwords, inline private keys, enviro
 | Linux | your desktop keyring (Secret Service: GNOME Keyring, KWallet) through `secret-tool`, when installed |
 | otherwise | `secret.key` next to the database (mode 0600): protects copies of the database, not against someone who can read your files |
 
-Settings shows which one is in use. When the key cannot be read (the keyring is locked, or the database was copied from another machine or user account), SoapDeck opens normally, says how many secrets it cannot decrypt, and treats them as empty. It keeps the encrypted values until you enter them again or choose **Forget them** in Settings, so they are back once you unlock the keyring and restart SoapDeck. Databases from earlier versions are encrypted the first time they are opened. Plain-text UsernameToken passwords are also blanked in stored history. Project files and bundles never contain secrets at all (see above).
+Settings shows which one is in use. When the key cannot be read (the keyring is locked, or the database was copied from another machine or user account), SoapDeck opens normally, says how many secrets it cannot decrypt, and treats them as empty. It keeps the encrypted values until you enter them again or choose **Forget them** in Settings, so they are back once you unlock the keyring and restart SoapDeck. Addresses, messages and data tables with a password in them are encrypted as a whole. Databases from earlier versions are encrypted the first time they are opened.
+
+The history leaves out headers that carry credentials and UsernameToken passwords, and shows `${password}` where a variable with such a name was filled in. Sent messages are encrypted when variables were filled in or they seem to hold a password. Responses are stored as they arrived, so delete the entry if a service sent you something secret.
 
 ## Settings
 **Settings → Settings** holds the app-wide preferences, grouped into Requests, Default headers, Editor, History and Stored secrets. They are stored in the database with the workspace.

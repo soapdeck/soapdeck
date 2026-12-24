@@ -4,11 +4,13 @@ import (
 	"crypto/rand"
 	"encoding/xml"
 	"fmt"
+	"net/url"
 	"regexp"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/soapdeck/soapdeck/internal/secrets"
 	"github.com/soapdeck/soapdeck/internal/soapclient"
 )
 
@@ -44,6 +46,60 @@ func Substitute(s string, vars map[string]string) string {
 		}
 		return m
 	})
+}
+
+// ApplyVarsShown is ApplyVars that also returns the request as the history may show it: variables named like a password
+// or token stay ${name} there, everything else is the same as what is sent.
+func ApplyVarsShown(r soapclient.Request, v map[string]string) (sent, shown soapclient.Request) {
+	marked, tag := map[string]string{}, "x"+strings.ReplaceAll(uuid4(), "-", "")+"x"
+	var real, names []string
+	for k, value := range v {
+		marked[k] = value
+		if value != "" && secrets.IsSecretName(k) {
+			marked[k] = tag + strconv.Itoa(len(real)/2) + "x"
+			real, names = append(real, marked[k], value), append(names, marked[k], "${"+k+"}")
+		}
+	}
+	sent = ApplyVars(r, v)
+	if len(real) == 0 {
+		return sent, sent
+	}
+	shown = ApplyVars(r, marked)
+	sentBody := append([]string{}, real...)
+	if r.Transport.EscapeXML {
+		for i := 1; i < len(sentBody); i += 2 {
+			var b strings.Builder
+			_ = xml.EscapeText(&b, []byte(sentBody[i]))
+			sentBody[i] = b.String()
+		}
+	}
+	// the texts that the history keeps come from one pass, so values such as ${=uuid} are the same in both
+	fill, show := strings.NewReplacer(real...), strings.NewReplacer(names...)
+	sent.Body, shown.Body = strings.NewReplacer(sentBody...).Replace(shown.Body), show.Replace(shown.Body)
+	sent.Endpoint, shown.Endpoint = fill.Replace(shown.Endpoint), show.Replace(shown.Endpoint)
+	sent.Action, shown.Action = fill.Replace(shown.Action), show.Replace(shown.Action)
+	sent.Headers, shown.Headers = replaceAll(shown.Headers, fill), replaceAll(shown.Headers, show)
+	return sent, shown
+}
+
+// HideVars puts ${name} back in place of the values of variables that are named like a password or token.
+func HideVars(s string, vars map[string]string) string {
+	for k, v := range vars {
+		if len(v) >= 4 && secrets.IsSecretName(k) {
+			for _, form := range []string{v, url.QueryEscape(v), url.PathEscape(v)} {
+				s = strings.ReplaceAll(s, form, "${"+k+"}")
+			}
+		}
+	}
+	return s
+}
+
+func replaceAll(m map[string]string, r *strings.Replacer) map[string]string {
+	out := map[string]string{}
+	for k, v := range m {
+		out[r.Replace(k)] = r.Replace(v)
+	}
+	return out
 }
 
 func ApplyVars(r soapclient.Request, v map[string]string) soapclient.Request {

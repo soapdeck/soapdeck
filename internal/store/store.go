@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -43,7 +44,7 @@ func Open(dir string) (*DB, error) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, err
 	}
-	dsn := "file:" + filepath.ToSlash(filepath.Join(dir, DBFile)) + "?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)&_pragma=foreign_keys(1)"
+	dsn := "file:" + filepath.ToSlash(filepath.Join(dir, DBFile)) + "?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)&_pragma=foreign_keys(1)&_pragma=secure_delete(1)"
 	sdb, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return nil, err
@@ -93,7 +94,12 @@ func (d *DB) openBox() error {
 	if err := rs.Err(); err != nil {
 		return err
 	}
-	if d.box, err = secrets.Open(d.dir, len(sealed) > 0); err != nil {
+	rs.Close()
+	history, err := d.Meta(historySealed)
+	if err != nil {
+		return err
+	}
+	if d.box, err = secrets.Open(d.dir, len(sealed) > 0 || history != ""); err != nil {
 		return err
 	}
 	for _, s := range sealed {
@@ -104,10 +110,14 @@ func (d *DB) openBox() error {
 	return nil
 }
 
-// sealOnce encrypts the secrets of a workspace saved before SoapDeck encrypted them.
+// sealOnce encrypts what earlier versions stored in plain text: at first everything, and before 1.0.7 the secrets in
+// addresses, messages, variables and some headers. Then it clears the unused parts of the database file, where deleted
+// and replaced values stay readable.
 func (d *DB) sealOnce() error {
-	if v, _ := d.Meta("secrets"); v == "v1" {
-		return nil
+	const version = "v2"
+	v, err := d.Meta("secrets")
+	if err != nil || v == version {
+		return err
 	}
 	b, err := d.Workspace()
 	if err != nil {
@@ -118,7 +128,56 @@ func (d *DB) sealOnce() error {
 			return err
 		}
 	}
-	return d.SetMeta("secrets", "v1")
+	if err := d.sealOldHistory(); err != nil {
+		return err
+	}
+	if _, err := d.db.Exec(`VACUUM; PRAGMA wal_checkpoint(TRUNCATE)`); err != nil {
+		log.Printf("the database could not be cleaned up, SoapDeck will try again at the next start: %v", err)
+		return nil
+	}
+	return d.SetMeta("secrets", version)
+}
+
+func (d *DB) sealOldHistory() error {
+	var ids []int64
+	rs, err := d.db.Query(`SELECT id FROM history`)
+	if err != nil {
+		return err
+	}
+	for rs.Next() {
+		var id int64
+		if err := rs.Scan(&id); err != nil {
+			rs.Close()
+			return err
+		}
+		ids = append(ids, id)
+	}
+	rs.Close()
+	for _, id := range ids {
+		var endpoint, body, reqH, respH string
+		if err := d.db.QueryRow(`SELECT endpoint,req_body,req_headers,resp_headers FROM history WHERE id=?`, id).Scan(&endpoint, &body, &reqH, &respH); err != nil {
+			return err
+		}
+		if secrets.Sealed(body) || secrets.Sealed(reqH) {
+			continue
+		}
+		clean := func(headers string) string {
+			var h map[string]string
+			_ = json.Unmarshal([]byte(headers), &h)
+			return scrub(h)
+		}
+		if body, err = d.sealHistory(body); err != nil { // it may have variables filled in: nothing tells
+			return err
+		}
+		if reqH, err = d.sealHistory(clean(reqH)); err != nil {
+			return err
+		}
+		if _, err := d.db.Exec(`UPDATE history SET endpoint=?,req_body=?,req_headers=?,resp_headers=? WHERE id=?`,
+			secrets.StripText("endpoint", endpoint), body, reqH, clean(respH), id); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // SecretsBackend says where the key that encrypts secrets lives: dpapi, keychain, secret-service or file.
@@ -458,6 +517,8 @@ type Entry struct {
 	RespHeaders map[string]string `json:"respHeaders,omitempty"`
 	RespBody    string            `json:"respBody,omitempty"`
 	Truncated   bool              `json:"truncated,omitempty"`
+	Locked      bool              `json:"locked,omitempty"` // the request cannot be decrypted right now
+	Filled      bool              `json:"-"`                // variables were filled in, so the request is encrypted
 }
 
 func clip(s string) (string, bool) {
@@ -467,13 +528,11 @@ func clip(s string) (string, bool) {
 	return s[:maxBodyStored], true
 }
 
-// sensitive headers are never written to the database
-var sensitive = map[string]bool{"authorization": true, "proxy-authorization": true, "cookie": true, "set-cookie": true}
-
+// scrub returns headers for the database, without the ones that carry credentials.
 func scrub(h map[string]string) string {
 	out := map[string]string{}
 	for k, v := range h {
-		if !sensitive[strings.ToLower(k)] {
+		if !secrets.SecretHeader(k, v) {
 			out[k] = v
 		}
 	}
@@ -492,13 +551,26 @@ func (d *DB) AddHistoryKeep(e Entry, keep int) error {
 	if e.Time == "" {
 		e.Time = time.Now().Format(time.RFC3339)
 	}
-	rb, t1 := clip(scrubPasswords(e.ReqBody))
+	rb, t1 := clip(secrets.HidePasswords(e.ReqBody))
 	pb, t2 := clip(e.RespBody)
 	trunc := t1 || t2
+	if bare := secrets.StripText("endpoint", e.Endpoint); bare != e.Endpoint {
+		e.Error, e.Endpoint = strings.ReplaceAll(e.Error, e.Endpoint, bare), bare
+	}
+	rh := scrub(e.ReqHeaders)
+	if e.Filled || secrets.Holds("body", rb) {
+		var err error
+		if rb, err = d.sealHistory(rb); err == nil {
+			rh, err = d.sealHistory(rh)
+		}
+		if err != nil {
+			return err
+		}
+	}
 	_, err := d.db.Exec(`INSERT INTO history(ts,project_id,request_id,request_name,endpoint,action,soap_version,status,duration_ms,fault,error,req_body,req_headers,resp_headers,resp_body,truncated,bytes)
 VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		e.Time, e.ProjectID, e.RequestID, e.RequestName, e.Endpoint, e.Action, e.SOAPVersion, e.Status, e.DurationMs, b2i(e.Fault), e.Error,
-		rb, scrub(e.ReqHeaders), scrub(e.RespHeaders), pb, b2i(trunc), len(rb)+len(pb))
+		rb, rh, scrub(e.RespHeaders), pb, b2i(trunc), len(rb)+len(pb))
 	if err != nil {
 		return err
 	}
@@ -511,6 +583,17 @@ VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		_, _ = d.db.Exec(`DELETE FROM history WHERE id IN (SELECT id FROM history ORDER BY id LIMIT 100)`)
 	}
 	return nil
+}
+
+const historySealed = "historySealed" // meta key: the history has encrypted requests
+
+func (d *DB) sealHistory(s string) (string, error) {
+	if v, err := d.Meta(historySealed); err != nil || v == "" {
+		if err := d.SetMeta(historySealed, "1"); err != nil {
+			return "", err
+		}
+	}
+	return d.box.Seal(s)
 }
 
 func b2i(b bool) int {
@@ -576,6 +659,10 @@ func (d *DB) GetHistory(id int64) (*Entry, error) {
 		return nil, err
 	}
 	e.Fault, e.Truncated = f != 0, t != 0
+	if e.ReqBody, err = d.box.Unseal(e.ReqBody); err == nil {
+		rh, err = d.box.Unseal(rh)
+	}
+	e.Locked = err != nil
 	_ = json.Unmarshal([]byte(rh), &e.ReqHeaders)
 	_ = json.Unmarshal([]byte(ph), &e.RespHeaders)
 	return &e, nil
@@ -593,21 +680,4 @@ func (d *DB) DeleteHistory(id int64, requestID string) error {
 		_, err = d.db.Exec(`DELETE FROM history`)
 	}
 	return err
-}
-
-var rePassword = regexp.MustCompile(`(?s)(<(?:[\w-]+:)?Password\b[^>]*>)(.*?)(</(?:[\w-]+:)?Password>)`)
-
-// scrubPasswords hides plain-text WS-Security UsernameToken passwords in a sent envelope before it is kept
-// in the history. Digest passwords are hashes and stay.
-func scrubPasswords(s string) string {
-	if !strings.Contains(s, "Password") {
-		return s
-	}
-	return rePassword.ReplaceAllStringFunc(s, func(m string) string {
-		sub := rePassword.FindStringSubmatch(m)
-		if strings.Contains(sub[1], "#PasswordDigest") {
-			return m
-		}
-		return sub[1] + "(hidden)" + sub[3]
-	})
 }

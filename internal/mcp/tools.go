@@ -825,7 +825,7 @@ func (s *Server) checkUnknownHost(v *view, endpoint string, vars map[string]stri
 	return errors.New("no project uses this host, and the request holds a saved login or variables. Ask the user to start soapdeck mcp with -allow-host for the hosts you need, or send without them (vars replaces variables)")
 }
 
-func (s *Server) do(ctx context.Context, v *view, req soapclient.Request, assertions []suite.Assertion, vars map[string]string, meta store.Entry, target *suite.Target) (any, error) {
+func (s *Server) do(ctx context.Context, v *view, req, shown soapclient.Request, assertions []suite.Assertion, vars map[string]string, meta store.Entry, target *suite.Target) (any, error) {
 	if err := s.checkHost(req.Endpoint); err != nil {
 		return nil, err
 	}
@@ -833,9 +833,9 @@ func (s *Server) do(ctx context.Context, v *view, req soapclient.Request, assert
 	defer cancel()
 	resp, err := soapclient.Send(ctx, req)
 	h := meta
-	h.Endpoint, h.Action, h.SOAPVersion, h.ReqBody, h.ReqHeaders = req.Endpoint, req.Action, req.SOAPVersion, req.Body, req.Headers
+	h.Endpoint, h.Action, h.SOAPVersion, h.ReqBody, h.ReqHeaders, h.Filled = shown.Endpoint, shown.Action, req.SOAPVersion, shown.Body, shown.Headers, len(vars) > 0
 	if err != nil {
-		h.Error = err.Error()
+		h.Error = suite.HideVars(err.Error(), vars)
 		s.record(h)
 		var ue *url.Error
 		if errors.As(err, &ue) { // without the address, which has variables filled in
@@ -904,7 +904,7 @@ func (s *Server) sendRequest(ctx context.Context, a map[string]any) (any, error)
 	}
 	vars := suite.Merge(env, argVars(a))
 	stored := v.carriesStored(req, r, argStr(a, "body") != "", env, argVars(a))
-	req = suite.ApplyVars(req, vars)
+	req, shown := suite.ApplyVarsShown(req, vars)
 	if stored {
 		if err := s.checkUnknownHost(v, req.Endpoint, nil); err != nil {
 			return nil, err
@@ -915,7 +915,7 @@ func (s *Server) sendRequest(ctx context.Context, a map[string]any) (any, error)
 			return nil, err
 		}
 	}
-	return s.do(ctx, v, req, r.Assertions, vars, store.Entry{ProjectID: p.ID, RequestID: r.ID, RequestName: r.Name + " (via MCP)"}, suite.TargetFor(p, r))
+	return s.do(ctx, v, req, shown, r.Assertions, vars, store.Entry{ProjectID: p.ID, RequestID: r.ID, RequestName: r.Name + " (via MCP)"}, suite.TargetFor(p, r))
 }
 
 func (s *Server) sendRaw(ctx context.Context, a map[string]any) (any, error) {
@@ -956,13 +956,13 @@ func (s *Server) sendRaw(ctx context.Context, a map[string]any) (any, error) {
 	vars := suite.Merge(env, argVars(a))
 	req := v.ws.BuildRequest(proj, &tmp)
 	stored := v.carriesStored(req, nil, true, env, argVars(a))
-	req = suite.ApplyVars(req, vars)
+	req, shown := suite.ApplyVarsShown(req, vars)
 	if stored {
 		if err := s.checkUnknownHost(v, req.Endpoint, nil); err != nil {
 			return nil, err
 		}
 	}
-	return s.do(ctx, v, req, nil, vars, store.Entry{ProjectID: projectID, RequestName: "Raw request (via MCP)"}, nil)
+	return s.do(ctx, v, req, shown, nil, vars, store.Entry{ProjectID: projectID, RequestName: "Raw request (via MCP)"}, nil)
 }
 
 func (s *Server) runSuite(ctx context.Context, a map[string]any) (any, error) {
