@@ -358,7 +358,14 @@ On **Auth**, choose **Kerberos / SPNEGO** and enter `user@EXAMPLE.COM` and your 
 
 ## API and MCP
 
-Everything the window does is available to scripts over the local HTTP API, using the `X-SoapDeck-Token` header that the window uses. For example, to generate code:
+Everything the window does is available to scripts over the local HTTP API. Choose a token and a port when you start SoapDeck, and send the token in the `X-SoapDeck-Token` header:
+
+```sh
+export SOAPDECK_TOKEN="$(openssl rand -hex 16)"
+soapdeck -ui none -addr 127.0.0.1:8099
+```
+
+The `-token` option does the same, but other accounts on the computer can see it in the process list. For example, to generate code:
 
 ```json
 POST /api/codegen

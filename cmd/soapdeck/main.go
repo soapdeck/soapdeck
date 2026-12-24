@@ -59,7 +59,7 @@ func main() {
 	}
 	addr := flag.String("addr", "127.0.0.1:0", "listen address (loopback only recommended)")
 	data := flag.String("data", "", "data directory (default: user config dir/soapdeck)")
-	token := flag.String("token", "", "fixed API token (default: random per run)")
+	token := flag.String("token", "", "fixed API token (default: random per run); other accounts can see it in the process list, so prefer the SOAPDECK_TOKEN variable")
 	uiMode := flag.String("ui", "window", "how to show the UI: window (own app window, exits when closed), browser (a tab in the default browser), none (server only)")
 	noOpen := flag.Bool("no-open", false, "same as -ui none")
 	flag.Usage = func() {
@@ -81,6 +81,9 @@ func main() {
 		os.Exit(2)
 	}
 
+	if *token == "" {
+		*token = os.Getenv("SOAPDECK_TOKEN")
+	}
 	s, err := server.New(*data, *token)
 	if err != nil {
 		log.Fatal(err)
@@ -99,13 +102,17 @@ func main() {
 		os.Exit(0)
 	}
 
+	openDefault := func() {
+		fmt.Fprintf(os.Stderr, "to open it in another browser, use this link: %s\n", s.LinkURL(url))
+		go func() { time.Sleep(200 * time.Millisecond); openBrowser(s.LaunchURL(url)) }()
+	}
 	switch *uiMode {
 	case "window":
 		if b, ok := desktop.Find(); ok {
-			cmd, err := b.Open(url, filepath.Join(s.DataDir, "window-profile"))
+			cmd, err := b.Open(s.LaunchURL(url), filepath.Join(s.DataDir, "window-profile"))
 			if err != nil {
 				fmt.Fprintln(os.Stderr, "could not open the app window:", err, "- opening the default browser instead")
-				go func() { time.Sleep(200 * time.Millisecond); openBrowser(url) }()
+				openDefault()
 				break
 			}
 			fmt.Fprintf(os.Stderr, "opened in a %s app window; closing it stops SoapDeck\n", b.Name)
@@ -120,10 +127,12 @@ func main() {
 			s.WatchIdle(func() { quit("window closed") })
 		} else {
 			fmt.Fprintln(os.Stderr, "no Chrome, Edge, Chromium or Brave found for an app window (set SOAPDECK_BROWSER to its path): opening the default browser; stop with Ctrl+C")
-			go func() { time.Sleep(200 * time.Millisecond); openBrowser(url) }()
+			openDefault()
 		}
 	case "browser":
-		go func() { time.Sleep(200 * time.Millisecond); openBrowser(url) }()
+		openDefault()
+	case "none":
+		fmt.Fprintf(os.Stderr, "open it with this link: %s\n", s.LinkURL(url))
 	}
 	log.Fatal(srv.Serve(ln))
 }

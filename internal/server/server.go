@@ -4,9 +4,7 @@ package server
 
 import (
 	"context"
-	"crypto/rand"
 	"embed"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"html"
@@ -40,6 +38,7 @@ type Server struct {
 
 	DB      *store.DB
 	Mocks   *mock.Manager
+	access  accessState
 	life    lifecycleState
 	links   linkState
 	monitor recorder
@@ -58,16 +57,15 @@ func New(dataDir, token string) (*Server, error) {
 		return nil, err
 	}
 	if token == "" {
-		b := make([]byte, 16)
-		_, _ = rand.Read(b)
-		token = hex.EncodeToString(b)
+		token = randomKey()
 	}
 	db, err := store.Open(dataDir)
 	if err != nil {
 		return nil, fmt.Errorf("open database: %w", err)
 	}
 	return &Server{DataDir: dataDir, Token: token, DB: db, Mocks: mock.NewManager(),
-		links: linkState{docs: map[string][]string{}, errs: map[string]string{}}}, nil
+		access: accessState{session: randomKey(), link: randomKey(), launch: map[string]bool{}},
+		links:  linkState{docs: map[string][]string{}, errs: map[string]string{}}}, nil
 }
 
 // Close flushes and closes the database.
@@ -85,14 +83,14 @@ func (s *Server) Handler() http.Handler {
 		if r.URL.Path == "/" || r.URL.Path == "/index.html" {
 			w.Header().Set("Content-Type", "text/html; charset=utf-8")
 			w.Header().Set("Cache-Control", "no-store")
-			_, _ = w.Write([]byte(strings.NewReplacer("__TOKEN__", s.Token, "__UA__", html.EscapeString(soapclient.UserAgent)).Replace(string(index))))
+			_, _ = w.Write([]byte(strings.NewReplacer("__UA__", html.EscapeString(soapclient.UserAgent)).Replace(string(index))))
 			return
 		}
 		static.ServeHTTP(w, r)
 	})
 	api := func(h http.HandlerFunc) http.HandlerFunc {
 		return func(w http.ResponseWriter, r *http.Request) {
-			if r.Header.Get("X-SoapDeck-Token") != s.Token {
+			if !s.authorized(r.Header.Get("X-SoapDeck-Token")) {
 				jsonErr(w, 401, "missing or bad token")
 				return
 			}
@@ -101,6 +99,7 @@ func (s *Server) Handler() http.Handler {
 	}
 	mux.HandleFunc("/api/hello", api(s.hello))
 	mux.HandleFunc("/api/bye", s.bye)
+	mux.HandleFunc("POST /api/open", s.open)
 	mux.HandleFunc("/api/workspace", api(s.workspace))
 	mux.HandleFunc("/api/wsdl", api(s.loadWSDL))
 	mux.HandleFunc("POST /api/wsdl/cache", api(s.loadWSDL))
