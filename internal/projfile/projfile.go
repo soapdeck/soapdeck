@@ -75,6 +75,10 @@ func str(m map[string]any, k string) string { s, _ := m[k].(string); return s }
 
 func list(m map[string]any, k string) []any { l, _ := m[k].([]any); return l }
 
+// placeholder matches a value that is one ${variable} and nothing else. It names a secret without holding one, so
+// it stays in the file: soapdeck test -var password=... can then fill it in.
+var placeholder = regexp.MustCompile(`^\$\{[\w.-]+\}$`)
+
 // StripSecrets blanks every secret value in v (in place) and returns where they were, as readable paths.
 func StripSecrets(v any, at string) []string {
 	var found []string
@@ -91,7 +95,7 @@ func StripSecrets(v any, at string) []string {
 		sort.Strings(keys)
 		for _, k := range keys {
 			if s, ok := t[k].(string); ok && secrets.IsSecretKey(k) {
-				if s != "" {
+				if s != "" && !placeholder.MatchString(s) {
 					found = append(found, at+"."+k)
 					delete(t, k)
 				}
