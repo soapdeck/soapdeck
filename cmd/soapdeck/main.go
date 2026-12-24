@@ -35,6 +35,11 @@ func openBrowser(u string) {
 	_ = cmd.Start()
 }
 
+func isFile(path string) bool {
+	st, err := os.Stat(path)
+	return err == nil && st.Mode().IsRegular()
+}
+
 func main() {
 	if len(os.Args) > 1 && (os.Args[1] == "version" || os.Args[1] == "-version" || os.Args[1] == "--version") {
 		fmt.Printf("soapdeck %s (%s/%s, %s)\n", version, runtime.GOOS, runtime.GOARCH, runtime.Version())
@@ -61,7 +66,11 @@ func main() {
 		fmt.Fprint(os.Stderr, "usage: soapdeck [flags]        start the UI\n       soapdeck test [flags]   run a test suite headlessly (see soapdeck test -h)\n       soapdeck load [flags]   load-test a saved request (see soapdeck load -h)\n       soapdeck mock [flags]   run a project's mock service without the UI (see soapdeck mock -h)\n       soapdeck mcp [flags]    MCP server for AI agents (see soapdeck mcp -h)\n\n")
 		flag.PrintDefaults()
 	}
-	flag.Parse()
+	if err := parseArgs(flag.CommandLine, os.Args[1:]); err != nil && !isFile(flag.Arg(0)) { // a file: "Open with" SoapDeck
+		fmt.Fprintf(os.Stderr, "error: %v\n\n", err)
+		flag.Usage() // lists the commands: the word may be a mistyped one
+		os.Exit(2)
+	}
 	if *noOpen {
 		*uiMode = "none"
 	}

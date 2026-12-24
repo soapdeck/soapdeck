@@ -27,7 +27,10 @@ func runMock(args []string) int {
 	port := fs.Int("port", -1, "port (default: the project's; 0 picks a free one)")
 	path := fs.String("path", "", "URL path (default: the project's, else /)")
 	quiet := fs.Bool("q", false, "do not print each request")
-	_ = fs.Parse(args)
+	if err := parseArgs(fs, args); err != nil {
+		fmt.Fprintln(os.Stderr, "error:", err)
+		return 2
+	}
 
 	wp := *wsPath
 	if wp == "" && projfile.IsProjectPath(*project) {

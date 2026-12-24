@@ -32,7 +32,10 @@ func runTests(args []string) int {
 	verbose := fs.Bool("v", false, "print assertion details for passing steps too")
 	var vars multiFlag
 	fs.Var(&vars, "var", "variable override name=value (repeatable)")
-	_ = fs.Parse(args)
+	if err := parseArgs(fs, args); err != nil {
+		fmt.Fprintln(os.Stderr, "error:", err)
+		return 2
+	}
 
 	path := *wsPath
 	if path == "" && projfile.IsProjectPath(*project) { // -project ./my-service-soapdeck

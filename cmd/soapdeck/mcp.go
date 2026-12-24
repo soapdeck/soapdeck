@@ -23,7 +23,10 @@ func runMCP(args []string) int {
 		fmt.Fprint(os.Stderr, "usage: soapdeck mcp [flags]\n\nRuns a Model Context Protocol server on stdin/stdout. Add it to an MCP client, for example:\n  claude mcp add soapdeck -- soapdeck mcp\n  claude mcp add soapdeck -- soapdeck mcp -allow-send -allow-host \"*.staging.example.com\"\n\n")
 		fs.PrintDefaults()
 	}
-	_ = fs.Parse(args)
+	if err := parseArgs(fs, args); err != nil {
+		fmt.Fprintln(os.Stderr, "error:", err)
+		return 2
+	}
 	dir := *data
 	switch dir {
 	case "none":
