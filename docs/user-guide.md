@@ -211,8 +211,16 @@ A test suite runs requests in order, passes values between them and reports what
 **Run suite** shows results in the bottom panel. **JUnit XML** saves the last run for CI, and **CLI** copies a command that runs the same suite from a terminal or pipeline:
 
 ```powershell
-soapdeck test -project ./calculator-soapdeck -suite "Calculator checks" -env Staging -junit report.xml
+soapdeck test -project "Calculator" -suite "Calculator checks" -env Staging -junit report.xml
 ```
+
+That uses the project and environments saved on this computer. In a pipeline, give the project folder instead. Environments stay on your computer and aren't part of the folder, so pass each value with `-var`:
+
+```powershell
+soapdeck test -project ./calculator-soapdeck -suite "Calculator checks" -var host=https://staging.example.com -var password=$PASSWORD -junit report.xml
+```
+
+Passwords you typed into SoapDeck are left out of project folders. If a password field holds only a variable, such as `${password}`, the variable stays, and `-var` fills it in. An `-env` name that doesn't exist stops the command with exit code 2.
 
 ## Load tests
 

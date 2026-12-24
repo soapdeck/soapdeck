@@ -58,6 +58,10 @@ func runLoad(args []string) int {
 		fmt.Fprintln(os.Stderr, "error: project not found; available:", names(ws))
 		return 2
 	}
+	if err := checkEnv(ws, *envName); err != nil {
+		fmt.Fprintln(os.Stderr, "error:", err)
+		return 2
+	}
 	if *request == "" && cfg.CaseID == "" && cfg.SuiteID == "" {
 		var n []string
 		for _, r := range p.Requests {

@@ -820,6 +820,9 @@ func (s *Server) runSuite(ctx context.Context, a map[string]any) (any, error) {
 		}
 	}
 	envID := argStr(a, "env")
+	if _, err := v.envVars(envID); err != nil {
+		return nil, err
+	}
 	if e := v.ws.Env(envID); e != nil {
 		envID = e.ID
 	}

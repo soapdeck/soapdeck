@@ -48,6 +48,10 @@ func runMock(args []string) int {
 		fmt.Fprintln(os.Stderr, "error: choose a project with -project; available:", names(ws))
 		return 2
 	}
+	if err := checkEnv(ws, *envName); err != nil {
+		fmt.Fprintln(os.Stderr, "error:", err)
+		return 2
+	}
 	if p.Source == "" {
 		fmt.Fprintf(os.Stderr, "error: project %q has no WSDL, so there is nothing to mock\n", p.Name)
 		return 2

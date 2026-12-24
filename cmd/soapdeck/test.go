@@ -53,6 +53,10 @@ func runTests(args []string) int {
 		fmt.Fprintln(os.Stderr, "error: project not found; available:", names(ws))
 		return 2
 	}
+	if err := checkEnv(ws, *envName); err != nil {
+		fmt.Fprintln(os.Stderr, "error:", err)
+		return 2
+	}
 	var su *suite.Suite
 	if *suiteName == "" && len(p.Suites) == 1 {
 		su = &p.Suites[0]
@@ -135,6 +139,22 @@ func runTests(args []string) int {
 		return 1
 	}
 	return 0
+}
+
+// checkEnv refuses an environment that does not exist. Running without it would call whatever server the
+// project's own variables name.
+func checkEnv(ws *suite.Workspace, name string) error {
+	if name == "" || ws.Env(name) != nil {
+		return nil
+	}
+	if len(ws.Envs) == 0 {
+		return fmt.Errorf("environment %q not found: project folders and files do not include environments. Leave out -env; soapdeck test and load take values with -var name=value", name)
+	}
+	var n []string
+	for _, e := range ws.Envs {
+		n = append(n, e.Name)
+	}
+	return fmt.Errorf("environment %q not found; available: %s", name, strings.Join(n, ", "))
 }
 
 func pickProject(ws *suite.Workspace, name string) *suite.Project {

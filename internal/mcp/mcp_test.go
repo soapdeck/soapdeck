@@ -184,6 +184,11 @@ func TestSendingServer(t *testing.T) {
 	if isErr || !strings.Contains(text, `"ok": true`) || !strings.Contains(text, `"passed": 1`) {
 		t.Fatalf("run_suite: %s", text)
 	}
+	// a misspelled environment is an error, not a run against whatever the other variables name
+	calls := len(*seen)
+	if text, isErr = c.call("run_suite", map[string]any{"project": "Calc", "suite": "Smoke", "env": "Staging"}); !isErr || !strings.Contains(text, "Staging") || len(*seen) != calls {
+		t.Fatalf("run_suite with an unknown environment: %s", text)
+	}
 
 	text, _ = c.call("search_history", map[string]any{"project": "Calc"})
 	if !strings.Contains(text, "Add (via MCP)") {
