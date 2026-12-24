@@ -18,6 +18,7 @@ import (
 
 	_ "modernc.org/sqlite"
 
+	"github.com/soapdeck/soapdeck/internal/jsonx"
 	"github.com/soapdeck/soapdeck/internal/projfile"
 	"github.com/soapdeck/soapdeck/internal/secrets"
 	"github.com/soapdeck/soapdeck/internal/suite"
@@ -403,7 +404,7 @@ func LoadWorkspace(path string) (*suite.Workspace, error) {
 			return nil, err
 		}
 		var ws suite.Workspace
-		if err := json.Unmarshal(b, &ws); err != nil {
+		if err := jsonx.Unmarshal(b, &ws); err != nil {
 			return nil, err
 		}
 		return &ws, nil
@@ -430,7 +431,7 @@ func (d *DB) Suite() (*suite.Workspace, error) {
 		return nil, err
 	}
 	var ws suite.Workspace
-	if err := json.Unmarshal(b, &ws); err != nil {
+	if err := jsonx.Unmarshal(b, &ws); err != nil {
 		return nil, err
 	}
 	ws.LostSecrets = d.LostSecrets()

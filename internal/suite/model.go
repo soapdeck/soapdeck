@@ -8,6 +8,7 @@ import (
 	"os"
 	"strings"
 
+	"github.com/soapdeck/soapdeck/internal/jsonx"
 	"github.com/soapdeck/soapdeck/internal/soapclient"
 )
 
@@ -156,7 +157,7 @@ func LoadWorkspace(path string) (*Workspace, error) {
 		return nil, err
 	}
 	var ws Workspace
-	if err := json.Unmarshal(b, &ws); err != nil {
+	if err := jsonx.Unmarshal(b, &ws); err != nil {
 		return nil, fmt.Errorf("%s: %w", path, err)
 	}
 	return &ws, nil

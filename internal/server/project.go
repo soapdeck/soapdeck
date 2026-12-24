@@ -15,6 +15,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/soapdeck/soapdeck/internal/jsonx"
 	"github.com/soapdeck/soapdeck/internal/projfile"
 	"github.com/soapdeck/soapdeck/internal/soapui"
 	"github.com/soapdeck/soapdeck/internal/wsdl"
@@ -31,7 +32,7 @@ type linkState struct {
 func str(m map[string]any, k string) string { s, _ := m[k].(string); return s }
 
 func decodeBody(r *http.Request, v any) error {
-	return json.NewDecoder(io.LimitReader(r.Body, 64<<20)).Decode(v)
+	return jsonx.Decode(io.LimitReader(r.Body, 64<<20), v)
 }
 
 // manifestFor builds the shareable manifest of a project: secrets out, local WSDL files copied in.

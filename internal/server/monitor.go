@@ -3,7 +3,6 @@ package server
 import (
 	"context"
 	"crypto/rand"
-	"encoding/json"
 	"fmt"
 	"io"
 	"net"
@@ -14,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/soapdeck/soapdeck/internal/jsonx"
 	"github.com/soapdeck/soapdeck/internal/secrets"
 	"github.com/soapdeck/soapdeck/internal/soapclient"
 	"github.com/soapdeck/soapdeck/internal/store"
@@ -50,7 +50,7 @@ func (s *Server) httpMonitor(w http.ResponseWriter, r *http.Request) {
 	case http.MethodGet:
 	case http.MethodPost:
 		var in monitorStatus
-		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16384)).Decode(&in); err != nil {
+		if err := jsonx.Decode(http.MaxBytesReader(w, r.Body, 16384), &in); err != nil {
 			jsonErr(w, 400, "enter an upstream URL")
 			return
 		}

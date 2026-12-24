@@ -1,10 +1,10 @@
 package server
 
 import (
-	"encoding/json"
 	"net/http"
 
 	"github.com/soapdeck/soapdeck/internal/codegen"
+	"github.com/soapdeck/soapdeck/internal/jsonx"
 	"github.com/soapdeck/soapdeck/internal/suite"
 )
 
@@ -28,7 +28,7 @@ func (s *Server) codeTemplates(w http.ResponseWriter, r *http.Request) {
 		jsonOut(w, ts)
 	case http.MethodPost:
 		var t codegen.Template
-		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 2<<20)).Decode(&t); err != nil {
+		if err := jsonx.Decode(http.MaxBytesReader(w, r.Body, 2<<20), &t); err != nil {
 			jsonErr(w, 400, err.Error())
 			return
 		}
@@ -55,7 +55,7 @@ func (s *Server) generateCode(w http.ResponseWriter, r *http.Request) {
 		Vars  map[string]string `json:"vars"`
 		Draft codegen.Template  `json:"draft"`
 	}
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<20)).Decode(&in); err != nil {
+	if err := jsonx.Decode(http.MaxBytesReader(w, r.Body, 64<<20), &in); err != nil {
 		jsonErr(w, 400, err.Error())
 		return
 	}
