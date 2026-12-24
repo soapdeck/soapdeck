@@ -12,7 +12,6 @@ import (
 
 	"github.com/soapdeck/soapdeck/internal/loadtest"
 	"github.com/soapdeck/soapdeck/internal/projfile"
-	"github.com/soapdeck/soapdeck/internal/store"
 )
 
 // runLoad implements `soapdeck load`. Exit 1 when a threshold (-max-error-pct, -max-p95) is exceeded.
@@ -48,7 +47,7 @@ func runLoad(args []string) int {
 		base, _ := os.UserConfigDir()
 		path = filepath.Join(base, "soapdeck", "workspace.json")
 	}
-	ws, err := store.LoadWorkspace(path)
+	ws, err := loadWorkspace(path)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "error:", err)
 		return 2

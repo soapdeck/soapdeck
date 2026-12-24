@@ -55,6 +55,14 @@ func New(cfg Config) (*Server, error) {
 	return s, nil
 }
 
+// LostSecrets is how many of the app's stored secrets cannot be decrypted right now.
+func (s *Server) LostSecrets() int {
+	if s.db == nil {
+		return 0
+	}
+	return s.db.LostSecrets()
+}
+
 func (s *Server) Close() error {
 	if s.db != nil {
 		return s.db.Close()

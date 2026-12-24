@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	_ "modernc.org/sqlite"
@@ -33,7 +34,7 @@ type DB struct {
 	db   *sql.DB
 	dir  string
 	box  *secrets.Box
-	lost int // secret values the last Workspace() call could not decrypt
+	lost atomic.Int64 // secret values that cannot be decrypted with the keys found on this computer
 }
 
 // Open opens (creating if needed) dir/soapdeck.db and imports a legacy workspace.json once.
@@ -47,13 +48,12 @@ func Open(dir string) (*DB, error) {
 		return nil, err
 	}
 	sdb.SetMaxOpenConns(1)
-	box, err := secrets.Open(dir)
-	if err != nil {
+	d := &DB{db: sdb, dir: dir}
+	if err := d.migrate(); err != nil {
 		sdb.Close()
 		return nil, err
 	}
-	d := &DB{db: sdb, dir: dir, box: box}
-	if err := d.migrate(); err != nil {
+	if err := d.openBox(); err != nil {
 		sdb.Close()
 		return nil, err
 	}
@@ -67,6 +67,40 @@ func Open(dir string) (*DB, error) {
 		return nil, err
 	}
 	return d, nil
+}
+
+var sealedValue = regexp.MustCompile(`"(enc:v1:[A-Za-z0-9+/]+)"`)
+
+// openBox gets the keys for the secrets and finds out which of the stored secrets they open. The others read as
+// empty; SaveWorkspace keeps them, because the key may only be out of reach for now (a locked keyring).
+func (d *DB) openBox() error {
+	rs, err := d.db.Query(`SELECT v FROM meta WHERE k='workspace' UNION ALL SELECT body FROM requests WHERE body LIKE '%"enc:v1:%'`)
+	if err != nil {
+		return err
+	}
+	defer rs.Close()
+	var sealed []string
+	for rs.Next() {
+		var doc string
+		if err := rs.Scan(&doc); err != nil {
+			return err
+		}
+		for _, m := range sealedValue.FindAllStringSubmatch(doc, -1) {
+			sealed = append(sealed, m[1])
+		}
+	}
+	if err := rs.Err(); err != nil {
+		return err
+	}
+	if d.box, err = secrets.Open(d.dir, len(sealed) > 0); err != nil {
+		return err
+	}
+	for _, s := range sealed {
+		if _, err := d.box.Unseal(s); err != nil {
+			d.lost.Add(1)
+		}
+	}
+	return nil
 }
 
 // sealOnce encrypts the secrets of a workspace saved before SoapDeck encrypted them.
@@ -87,11 +121,27 @@ func (d *DB) sealOnce() error {
 }
 
 // SecretsBackend says where the key that encrypts secrets lives: dpapi, keychain, secret-service or file.
-func (d *DB) SecretsBackend() string { return d.box.Backend }
+func (d *DB) SecretsBackend() string { return d.box.Backend() }
 
-// LostSecrets is how many secret values the last Workspace() call could not decrypt (a database copied from
-// another machine or user account): they read as empty and need entering again.
-func (d *DB) LostSecrets() int { return d.lost }
+// LostSecrets is how many stored secrets cannot be decrypted right now: the keyring is locked, or the database
+// came from another machine or user account. They read as empty and are kept until they are entered again.
+func (d *DB) LostSecrets() int { return int(d.lost.Load()) }
+
+// DropLostSecrets deletes the stored secrets that cannot be decrypted.
+func (d *DB) DropLostSecrets() error {
+	b, err := d.sealedWorkspace()
+	if err != nil {
+		return err
+	}
+	if b, err = d.box.DropLost(b); err != nil {
+		return err
+	}
+	if err := d.writeWorkspace(b); err != nil {
+		return err
+	}
+	d.lost.Store(0)
+	return nil
+}
 
 func (d *DB) Close() error { return d.db.Close() }
 
@@ -173,6 +223,25 @@ func (d *DB) SaveWorkspace(b []byte) error {
 	if err != nil {
 		return err
 	}
+	kept := 0
+	if d.box.HasLost() {
+		stored, err := d.sealedWorkspace()
+		if err != nil {
+			return err
+		}
+		if b, kept, err = d.box.KeepLost(b, stored); err != nil {
+			return err
+		}
+	}
+	if err := d.writeWorkspace(b); err != nil {
+		return err
+	}
+	d.lost.Store(int64(kept))
+	return nil
+}
+
+// writeWorkspace stores a workspace whose secrets are sealed.
+func (d *DB) writeWorkspace(b []byte) error {
 	var top raw
 	if err := json.Unmarshal(b, &top); err != nil {
 		return err
@@ -269,6 +338,17 @@ func mustMarshal(v any) json.RawMessage { b, _ := json.Marshal(v); return b }
 
 // Workspace returns the workspace JSON with the saved requests put back into their projects.
 func (d *DB) Workspace() ([]byte, error) {
+	b, err := d.sealedWorkspace()
+	if err != nil {
+		return nil, err
+	}
+	b, lost, err := d.box.OpenJSON(b)
+	d.lost.Store(int64(lost))
+	return b, err
+}
+
+// sealedWorkspace returns the workspace JSON as it is stored, with its secrets encrypted.
+func (d *DB) sealedWorkspace() ([]byte, error) {
 	var meta string
 	err := d.db.QueryRow(`SELECT v FROM meta WHERE k='workspace'`).Scan(&meta)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -311,12 +391,7 @@ func (d *DB) Workspace() ([]byte, error) {
 	if projects != nil {
 		top["projects"] = mustMarshal(projects)
 	}
-	out, err := json.Marshal(top)
-	if err != nil {
-		return nil, err
-	}
-	out, d.lost, err = d.box.OpenJSON(out)
-	return out, err
+	return json.Marshal(top)
 }
 
 // LoadWorkspace reads a workspace for the command line tools: the file if it exists, else the database next to it.
@@ -358,6 +433,7 @@ func (d *DB) Suite() (*suite.Workspace, error) {
 	if err := json.Unmarshal(b, &ws); err != nil {
 		return nil, err
 	}
+	ws.LostSecrets = d.LostSecrets()
 	return &ws, nil
 }
 

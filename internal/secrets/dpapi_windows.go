@@ -1,8 +1,6 @@
 package secrets
 
 import (
-	"errors"
-	"os"
 	"path/filepath"
 	"syscall"
 	"unsafe"
@@ -49,29 +47,8 @@ func dpapi(proc *syscall.LazyProc, in []byte) ([]byte, error) {
 	return out.bytes(), nil
 }
 
-type dpapiStore struct{ path string }
-
-func (d dpapiStore) name() string { return "dpapi" }
-
-func (d dpapiStore) load() ([]byte, error) {
-	b, err := os.ReadFile(d.path)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	return dpapi(procUnprotectData, b)
-}
-
-func (d dpapiStore) save(key []byte) error {
-	b, err := dpapi(procProtectData, key)
-	if err != nil {
-		return err
-	}
-	return os.WriteFile(d.path, b, 0o600)
-}
-
 func osStores(dataDir string) []keystore {
-	return []keystore{dpapiStore{filepath.Join(dataDir, "secret.key.dpapi")}}
+	return []keystore{keyFile{"dpapi", filepath.Join(dataDir, "secret.key.dpapi"),
+		func(key []byte) ([]byte, error) { return dpapi(procProtectData, key) },
+		func(file []byte) ([]byte, error) { return dpapi(procUnprotectData, file) }}}
 }
