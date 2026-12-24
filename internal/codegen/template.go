@@ -88,6 +88,7 @@ func (t Template) Render(in Input) (*Output, error) {
 	if err != nil {
 		return nil, err
 	}
+	p.dropControls()
 	type header struct{ Name, Value string }
 	var headers []header
 	for _, h := range p.headers {

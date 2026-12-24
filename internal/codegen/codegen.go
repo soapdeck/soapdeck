@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"sort"
 	"strings"
+	"unicode"
 
 	"github.com/soapdeck/soapdeck/internal/secrets"
 	"github.com/soapdeck/soapdeck/internal/soapclient"
@@ -107,7 +108,7 @@ func newPrep(in Input) (*prep, error) {
 	if p.proxy == "none" {
 		p.proxy = ""
 	}
-	if _, err := url.Parse(p.url); err != nil || p.url == "" {
+	if _, err := url.Parse(p.url); err != nil || p.url == "" || strings.HasPrefix(strings.TrimSpace(p.url), "-") { // a dash would make it an option to curl
 		return nil, fmt.Errorf("the request needs an http(s) endpoint")
 	}
 	sec := r.Security
@@ -213,6 +214,31 @@ func newPrep(in Input) (*prep, error) {
 	return p, nil
 }
 
+// dropControls leaves out control characters, which XML 1.0 does not allow. In a terminal they can end the paste
+// early, and the shell would run the rest.
+func (p *prep) dropControls() {
+	dropped := false
+	fix := func(fields ...*string) {
+		for _, f := range fields {
+			s := strings.Map(func(r rune) rune {
+				if unicode.IsControl(r) && r != '\n' && r != '\t' && r != '\r' {
+					return -1
+				}
+				return r
+			}, *f)
+			dropped = dropped || s != *f
+			*f = s
+		}
+	}
+	fix(&p.url, &p.body, &p.user, &p.domain, &p.pass.val, &p.token.val, &p.certFile, &p.keyFile, &p.keyPass.val, &p.p12File, &p.p12Pass.val, &p.caFile, &p.proxy)
+	for i := range p.headers {
+		fix(&p.headers[i][0], &p.headers[i][1])
+	}
+	if dropped {
+		p.note("The request holds control characters, which are left out of the code.")
+	}
+}
+
 func (p *prep) envNote() {
 	if len(p.envs) == 0 {
 		return
@@ -240,6 +266,7 @@ func Generate(in Input) (*Output, error) {
 	if err != nil {
 		return nil, err
 	}
+	p.dropControls()
 	var code string
 	switch in.Lang {
 	case "curl":
