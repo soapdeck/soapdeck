@@ -83,7 +83,7 @@ After that, every change is written to the folder. If the folder changes outside
 
 `${#Project#name}` and the other property scopes become `${name}`. Check import warnings for unsupported steps. Translate Groovy mock dispatch scripts to JavaScript on the Mock tab.
 
-**Projects from other people:** if the WSDL address of an imported project contains `${variables}`, SoapDeck does not load it until you click **Reload WSDL**, see the address and agree, because loading sends the values there. Until then, test suites, load tests, `soapdeck mock` and the MCP server do not load it for that project either. Symbolic links inside a project folder are refused, and request bodies and scripts are read only from `requests/*.xml` and `scripts/*.js`. See the [user guide](docs/user-guide.md) for what to check before you send.
+**Projects from other people:** if the WSDL address of an imported project contains `${variables}`, SoapDeck does not load it until you click **Reload WSDL**, see the address and agree, because loading sends the values there. Until then, test suites, load tests, `soapdeck mock` and the MCP server do not load it for that project either. Symbolic links inside a project folder are refused, also for WSDL and schema files, and request bodies and scripts are read only from `requests/*.xml` and `scripts/*.js`. See the [user guide](docs/user-guide.md) for what to check before you send.
 
 To check the importer against your own SoapUI projects without committing them, point `SOAPDECK_SOAPUI_DIR` at their folder and run `go test ./internal/soapui -run TestRealProjects -v`.
 

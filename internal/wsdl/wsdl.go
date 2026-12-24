@@ -8,11 +8,11 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"os"
 	"path/filepath"
 	"sort"
 	"strings"
 
+	"github.com/soapdeck/soapdeck/internal/localfile"
 	"github.com/soapdeck/soapdeck/internal/xmldom"
 )
 
@@ -179,17 +179,23 @@ func (l *loader) loadDoc(loc string, isRoot bool) error {
 	if err != nil {
 		return fmt.Errorf("parse %s: %w", loc, err)
 	}
-	l.docs = append(l.docs, loc)
 	if isRoot {
+		l.docs = append(l.docs, loc)
 		return l.addRoot(root, loc)
 	}
-	if root.Local == "definitions" && root.Space == nsWSDL {
-		l.addWSDL(root, loc)
-	} else if root.Local == "description" && root.Space == nsWSDL2 {
-		l.addWSDL2(root, loc)
-	} else if root.Local == "schema" {
-		l.addSchema(root, loc, "")
+	var add func()
+	switch {
+	case root.Local == "definitions" && root.Space == nsWSDL:
+		add = func() { l.addWSDL(root, loc) }
+	case root.Local == "description" && root.Space == nsWSDL2:
+		add = func() { l.addWSDL2(root, loc) }
+	case root.Local == "schema":
+		add = func() { l.addSchema(root, loc, "") }
+	default:
+		return fmt.Errorf("load %s: not a WSDL or XML schema (root element is %s)", loc, root.Local)
 	}
+	l.docs = append(l.docs, loc) // these files are copied into exports, so only real definitions count
+	add()
 	return nil
 }
 
@@ -242,7 +248,7 @@ func (l *loader) fetch(loc string) ([]byte, error) {
 		}
 		return io.ReadAll(io.LimitReader(resp.Body, 64<<20))
 	}
-	return os.ReadFile(loc)
+	return localfile.Read(loc)
 }
 
 func (l *loader) addWSDL(n *xmldom.Node, loc string) {
@@ -329,10 +335,12 @@ func (l *loader) loadSchemaDoc(loc, tnsOverride string) {
 		l.warn("schema %s: %v", loc, err)
 		return
 	}
-	l.docs = append(l.docs, loc)
-	if root.Local == "schema" {
-		l.addSchema(root, loc, tnsOverride)
+	if root.Local != "schema" {
+		l.warn("schema %s: not an XML schema (root element is %s)", loc, root.Local)
+		return
 	}
+	l.docs = append(l.docs, loc) // these files are copied into exports, so only real schemas count
+	l.addSchema(root, loc, tnsOverride)
 }
 
 func (l *loader) warn(f string, a ...any) {

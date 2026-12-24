@@ -27,6 +27,7 @@ These are the security properties SoapDeck aims for. A way around any of them is
 - Scripts in projects (test scripts, mock dispatch) run in a sandbox without file system, network, process or timer access, with time limits.
 - The HTML preview of responses runs in a sandboxed frame with scripts and remote content blocked.
 - The MCP server is read-only unless started with `-allow-send`, and then only sends to hosts allowed with `-allow-host`.
+- An imported project is only ever written to a folder you picked, and symbolic links inside project folders are not followed.
 
 Opening a project file from someone else should never run code outside these sandboxes or send your stored secrets anywhere.
 

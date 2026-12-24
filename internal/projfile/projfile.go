@@ -20,11 +20,12 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/soapdeck/soapdeck/internal/localfile"
 	"github.com/soapdeck/soapdeck/internal/secrets"
 )
 
 const (
-	ManifestName = "soapdeck.json"
+	ManifestName = localfile.ManifestName
 	BundleExt    = ".soapdeck.json"
 	Format       = "soapdeck-project"
 	Version      = 1
@@ -217,7 +218,7 @@ func (m *Manifest) EmbedLocalWSDL(docs []string) (warnings []string) {
 			warnings = append(warnings, "not copied (outside the WSDL's folder): "+d)
 			continue
 		}
-		b, err := os.ReadFile(d)
+		b, err := localfile.Read(d) // again without links: the file may have changed since it was loaded
 		if err != nil {
 			warnings = append(warnings, "not copied: "+err.Error())
 			continue
@@ -263,19 +264,8 @@ func inside(dir, rel string) (string, error) {
 	if !filepath.IsLocal(filepath.FromSlash(clean)) {
 		return "", fmt.Errorf("unsafe file name %q", rel)
 	}
-	p := dir
-	for _, part := range strings.Split(clean, "/") {
-		p = filepath.Join(p, part)
-		st, err := os.Lstat(p)
-		if errors.Is(err, os.ErrNotExist) {
-			break // nothing there yet, so nothing below it either
-		}
-		if err != nil {
-			return "", err
-		}
-		if !st.IsDir() && !st.Mode().IsRegular() {
-			return "", fmt.Errorf("%s is a link or a special file, which SoapDeck does not follow in project folders", p)
-		}
+	if err := localfile.NoLinks(dir, clean); err != nil {
+		return "", err
 	}
 	return filepath.Join(dir, filepath.FromSlash(clean)), nil
 }
