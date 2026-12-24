@@ -1255,7 +1255,7 @@ function asrtLabel(a) {
 }
 const ASRT_NOVALUE = new Set(['noFault', 'fault', 'soap', 'schema', 'sigValid']);
 function assertionEditor(body, list, onchange) {
-  const types = [['status', 'HTTP status is (200 or 200,202)'], ['notStatus', 'HTTP status is not'], ['noFault', 'No SOAP Fault'], ['fault', 'Is SOAP Fault'], ['soap', 'Valid SOAP response'], ['schema', 'Schema compliance (WSDL)'], ['contains', 'Contains text'], ['notContains', 'Does not contain'], ['regex', 'Matches regex'], ['element', 'Element present'], ['xpath', 'XPath: path  |  path = value'], ['sigValid', 'Response signature valid'], ['maxTime', 'Max time (ms)']];
+  const types = [['status', 'HTTP status is (200 or 200,202)'], ['notStatus', 'HTTP status is not'], ['noFault', 'No SOAP Fault'], ['fault', 'Is SOAP Fault'], ['soap', 'Valid SOAP response'], ['schema', 'Schema compliance (WSDL)'], ['contains', 'Contains text'], ['notContains', 'Does not contain'], ['regex', 'Matches regex'], ['element', 'Element present'], ['xpath', 'XPath: path, path = value or condition'], ['sigValid', 'Response signature valid'], ['maxTime', 'Max time (ms)']];
   types.push(['wsa', 'WS-Addressing response'], ['xquery', 'XQuery match'], ['script', 'JavaScript']);
   const draw = () => {
     body.innerHTML = '';
@@ -1266,6 +1266,7 @@ function assertionEditor(body, list, onchange) {
       d.querySelector('select').onchange = e => { a.type = e.target.value; if (a.type === 'wsa' || a.type === 'xquery') a.value = ''; if (a.type === 'script') a.value = SCRIPT_TEMPLATES.assertion; onchange(); draw(); };
       d.querySelector('input').oninput = e => { a.value = e.target.value; onchange(); };
       if (a.type === 'wsa') $('input', d).placeholder = 'Expected Action (optional)';
+      if (a.type === 'xpath') $('input', d).placeholder = "//status = ready   |   count(//item) > 2";
       if (a.type === 'xquery') {
         const expr = document.createElement('textarea'), expected = document.createElement('textarea');
         expr.value = a.value; expr.placeholder = 'count(//*:item)'; expected.value = a.expected || ''; expected.placeholder = 'Expected result';

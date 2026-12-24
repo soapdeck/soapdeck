@@ -20,6 +20,7 @@ import (
 	"github.com/beevik/etree"
 
 	"github.com/soapdeck/soapdeck/internal/projfile"
+	"github.com/soapdeck/soapdeck/internal/suite"
 )
 
 // Result is what an import produced. Each project is a manifest whose Files hold the WSDL/XSD documents
@@ -563,12 +564,12 @@ func (im *importer) assertions(req *etree.Element, where string) []any {
 			if text(cfg, "allowWildcards") == "true" && strings.Contains(want, "*") {
 				im.warnf("%s: XPath Match with wildcards imported as an exact match", where)
 			}
-			if regexp.MustCompile(`^(count|exists|not|boolean|string|sum)\(`).MatchString(p) {
-				im.warnf("%s: XPath function %q is not supported by SoapDeck's XPath: check this assertion", where, p)
-			}
-			if want == "" || want == "true" && strings.HasPrefix(p, "exists(") {
+			switch {
+			case want == "" || want == "true" && strings.HasPrefix(p, "exists("):
 				add("xpath", p)
-			} else {
+			case (want == "true" || want == "false") && suite.IsCondition(p):
+				add("xpath", "boolean("+p+") = "+want)
+			default:
 				add("xpath", p+" = "+want)
 			}
 		case "SOAP Fault Assertion": // SoapUI labels it "Not SOAP Fault"

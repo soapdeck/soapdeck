@@ -170,12 +170,24 @@ Open **Assertions** on the request and click **+ Add assertion**. After sending,
 | Valid SOAP response, Schema compliance | Checks the envelope, or the body against the WSDL types. |
 | Contains text / Does not contain / Matches regex | `<result>42</result>` |
 | Element present | `result` |
-| XPath | `//result` (exists) or `//result = 42` (equals) |
+| XPath | `//result` (exists), `//result = 42` (equals) or `count(//item) > 2` (a condition). See below. |
 | XQuery match | See below. |
 | Max time (ms) | `500` |
 | Response signature valid | Needs **Verify signature** on the WS-Security tab. |
 | WS-Addressing response | See below. |
 | JavaScript | `assert.equal(response.xpath('//*:result'), 42)`. See the [scripting guide](scripting.md). |
+
+### XPath
+
+| Write | Passes when |
+|---|---|
+| `//result` | the reply has a `result` element |
+| `//result = 42`, `//status != 'failed'` | the text of the first match is, or is not, the text on the right. Quotes are optional. If nothing matches, the check fails. |
+| `//item[@id='5']/name = five` | the same, for a path with conditions in brackets |
+| `count(//item) = 2`, `//price > 5`, `starts-with(//name, 'A')` | the function or comparison gives that result. A function that takes one value needs one match: `starts-with((//name)[1], 'A')`. |
+| `//status = 'ready' and not(//error)` | the whole condition is true. Put text in quotes here, otherwise it is read as an element name. |
+
+Names match in any namespace, so `//result`, `//ns:result` and `//*:result` find the same elements, and prefixes need no declaration. `//result = 42.0` compares text, so it does not match `42`; write `number(//result) = 42.0` to compare numbers. Extractions in test suites take the same expressions. Functions and conditions use the engine described under XQuery match, with the same limits.
 
 ### XQuery match
 

@@ -54,7 +54,7 @@ Each project can hold test suites: ordered cases made of steps that reuse your s
 
 - **Steps:** request, delay, set variables, conditional goto and run another case in the suite. Request steps can extract values (XPath, regex, header, HTTP status) into variables for later steps, and carry extra assertions on top of the request's own.
 - **XML checks:** XQuery match compares a query result with expected text. WS-Addressing response checks the action and correlates replies with the sent MessageID.
-- **Assertions:** HTTP status (one code or a list like `200,202`), status is not, valid SOAP response, fault / no fault, contains, regex, element, signature valid, max time, `xpath` (`//path` or `//path = value`), and **schema compliance**: the response is checked against the WSDL's XML Schema, with messages such as `/AddResponse: unexpected element mode (expected result)` or `"one" is not a valid xs:int`.
+- **Assertions:** HTTP status (one code or a list like `200,202`), status is not, valid SOAP response, fault / no fault, contains, regex, element, signature valid, max time, `xpath` (`//path`, `//path = value`, or a condition such as `count(//item) > 2`), and **schema compliance**: the response is checked against the WSDL's XML Schema, with messages such as `/AddResponse: unexpected element mode (expected result)` or `"one" is not a valid xs:int`.
 - **Duplicate** a request, suite or case with its copy icon.
 - **Data-driven:** paste CSV into a case and it runs once per row, with the columns as variables.
 - **Options:** cases can continue after a failed step or stop. Variables resolve in this order: environment, suite, `-var` override, data row.

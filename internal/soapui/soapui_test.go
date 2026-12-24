@@ -7,7 +7,10 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/beevik/etree"
+
 	"github.com/soapdeck/soapdeck/internal/projfile"
+	"github.com/soapdeck/soapdeck/internal/soapclient"
 	"github.com/soapdeck/soapdeck/internal/suite"
 	"github.com/soapdeck/soapdeck/internal/wsdl"
 )
@@ -304,5 +307,37 @@ func TestFaultAssertionsKeepTheirMeaning(t *testing.T) {
 	}
 	if strings.Join(got, " ") != "noFault fault" {
 		t.Errorf("Not SOAP Fault, SOAP Fault: got %v", got)
+	}
+}
+
+// XPath Match compares the result of an expression with a text. The imported check must give SoapUI's answer, also when
+// the expression is a condition whose result is true or false.
+func TestXPathMatchKeepsItsMeaning(t *testing.T) {
+	const body = `<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/"><s:Body><n:r xmlns:n="urn:n"><n:v>7</n:v><n:v>8</n:v><n:ok>true</n:ok></n:r></s:Body></s:Envelope>`
+	for _, c := range []struct {
+		path, content string
+		pass          bool
+	}{
+		{"//n1:v", "7", true}, {"//n1:v", "8", false}, {"//n1:v[2]", "8", true}, {"//n1:ok", "true", true}, {"count(//n1:v)", "2", true}, {"count(//n1:v)", "3", false},
+		{"exists(//n1:v)", "true", true}, {"exists(//n1:nosuch)", "true", false}, {"exists(//n1:nosuch)", "false", true},
+		{"count(//n1:v) > 1", "true", true}, {"count(//n1:v) > 1", "false", false}, {"//n1:v = 7.0 and //n1:ok = 'true'", "true", true}, {"//n1:v = 9", "false", true}, {"string(//n1:ok)", "false", false},
+	} {
+		doc := etree.NewDocument()
+		req := doc.CreateElement("request")
+		a := req.CreateElement("assertion")
+		a.CreateAttr("type", "XPath Match")
+		cfg := a.CreateElement("configuration")
+		cfg.CreateElement("path").SetText("declare namespace n1='urn:n';\n" + c.path)
+		cfg.CreateElement("content").SetText(c.content)
+		im := &importer{warn: map[string]bool{}}
+		out := im.assertions(req, "step")
+		if len(out) != 1 || len(im.warn) != 0 {
+			t.Fatalf("%s: %v, warnings %v", c.path, out, im.warn)
+		}
+		value := out[0].(map[string]any)["value"].(string)
+		res := suite.EvalAssertions([]suite.Assertion{{Type: "xpath", Value: value}}, &soapclient.Response{Status: 200, Body: body}, nil)
+		if res[0].Pass != c.pass {
+			t.Errorf("%s with content %s became %q: pass %v, want %v: %s", c.path, c.content, value, res[0].Pass, c.pass, res[0].Message)
+		}
 	}
 }
