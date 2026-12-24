@@ -286,9 +286,12 @@ func (s *Server) importManifests(w http.ResponseWriter, ms []*projfile.Manifest,
 }
 
 // projectReload: {project} (the current copy) -> the project as its folder holds it now, with local secrets kept.
+// When requests go to other servers than before, the answer is {review, moved} instead: what moved, for the user to look
+// at. Sending review back as "agreed" reloads the project, unless something else has moved by then.
 func (s *Server) projectReload(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		Project map[string]any `json:"project"`
+		Agreed  string         `json:"agreed"`
 	}
 	if err := decodeBody(r, &in); err != nil || in.Project == nil {
 		jsonErr(w, 400, "send the project")
@@ -308,7 +311,19 @@ func (s *Server) projectReload(w http.ResponseWriter, r *http.Request) {
 		jsonErr(w, 409, "the folder now holds a different project ("+str(m.Project, "name")+")")
 		return
 	}
+	projfile.DropSpellings(m.Project)
 	projfile.RestoreSecrets(m.Project, in.Project)
+	profiles, err := s.profilesWith(m.Profiles)
+	if err != nil {
+		jsonErr(w, 500, err.Error())
+		return
+	}
+	if moved := projfile.MovedRequests(m.Project, in.Project, profiles); len(moved) > 0 {
+		if review := projfile.Agreement(moved); in.Agreed != review {
+			jsonOut(w, map[string]any{"review": review, "moved": moved})
+			return
+		}
+	}
 	m.Project["id"], m.Project["file"] = str(in.Project, "id"), dir
 	changed := str(m.Project, "source") != str(in.Project, "source") || str(m.Project, "remoteSource") != str(in.Project, "remoteSource")
 	if projfile.NeedsSourceReview(m.Project) && (changed || in.Project["sourceReview"] == true) {
@@ -316,6 +331,25 @@ func (s *Server) projectReload(w http.ResponseWriter, r *http.Request) {
 	}
 	s.setLinkHash(str(in.Project, "id"), dir)
 	jsonOut(w, imported{m.Project, m.Profiles})
+}
+
+// profilesWith returns the user's connection profiles by id, and those of a project that the user does not have yet.
+func (s *Server) profilesWith(more []map[string]any) (map[string]map[string]any, error) {
+	b, err := s.DB.Workspace()
+	if err != nil {
+		return nil, err
+	}
+	var ws struct {
+		Profiles []map[string]any `json:"profiles"`
+	}
+	_ = json.Unmarshal(b, &ws)
+	out := map[string]map[string]any{}
+	for _, pr := range append(ws.Profiles, more...) {
+		if id := str(pr, "id"); id != "" && out[id] == nil {
+			out[id] = pr
+		}
+	}
+	return out, nil
 }
 
 // projectStatus reports each linked project's folder: ok, changed (outside SoapDeck), missing, or a write error.

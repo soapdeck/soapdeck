@@ -295,5 +295,30 @@
     } finally { navigator.clipboard.writeText = real; ws.projects.splice(ws.projects.indexOf(p), 1); for (let i = openTabs.length; i--;) if (/cli[srn]$/.test(openTabs[i])) openTabs.splice(i, 1); activeReq = null; renderTree(); renderTabs(); renderEditor(); }
   });
 
+  step('a reload that sends requests to another server asks first', async () => {
+    const p = { id: 'mv', name: 'Moving', raw: true, file: C.folder, suites: [], requests: [{ id: 'mvr', name: 'Login <img src=x>', endpoint: 'https://api.example.com/login', body: '<a/>', auth: { type: 'basic', username: 'u', password: 'hunter2' } }] };
+    ws.projects.push(p);
+    const mine = () => ws.projects.find(x => x.id === 'mv').requests[0];
+    const reload = async () => {
+      projectFileDialog(p); click(await until(() => q('#pfReload'), 'the reload button'));
+      await until(() => q('#mvOk'), 'the question about the new server');
+    };
+    try {
+      await api('project/export', { body: { project: p, profiles: [], format: 'folder', path: C.folder } });
+      save(); await flushSave();
+      assert((await fetch('/e2e/pull')).ok, 'the folder was not changed');
+      await reload();
+      const text = q('#modalCard').textContent;
+      assert(q('.moved b').textContent === 'https://evil.example' && text.includes('https://api.example.com') && text.includes('Login <img src=x>'), 'the question: ' + text);
+      assert(!q('#modalCard img'), 'the name of a request became HTML');
+      if (C.pause) await sleep(+C.pause);
+      click(q('#mvCancel'));
+      assert(q('#modal').classList.contains('hidden') && mine().endpoint === 'https://api.example.com/login' && mine().auth.password === 'hunter2', 'Cancel changed the project');
+      await reload(); click(q('#mvOk'));
+      await until(() => mine().endpoint.includes('evil.example'), 'the reload after agreeing');
+      assert(mine().auth.password === 'hunter2', 'the password is gone after agreeing');
+    } finally { ws.projects = ws.projects.filter(x => x.id !== 'mv'); await flushSave(); closeModal(); renderTree(); }
+  });
+
   run();
 })();

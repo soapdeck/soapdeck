@@ -1848,6 +1848,36 @@ function secretsNote(list) {
   return list && list.length ? `<div class="tip">${icon('lock')}<div>Left out: ${plural(list.length, 'secret')} (passwords, tokens, private keys). They stay in this SoapDeck; whoever opens the file fills in their own, or uses <code>\${variables}</code>.<details><summary class="muted">Which</summary><div class="muted mono">${list.map(esc).join('<br>')}</div></details></div></div>` : '';
 }
 
+// reloadProject takes the project from its folder. If requests in it go to other servers than before, the server sends
+// the list of them instead (review, moved), and the reload waits until the user agrees to that list.
+async function reloadProject(p, agreed) {
+  try {
+    await flushSave();
+    const r = await api('project/reload', { body: { project: p, agreed: agreed || '' } });
+    if (r.review) return movedDialog(p, r);
+    const i = ws.projects.indexOf(p); if (i < 0) return closeModal();
+    const np = { requests: [], suites: [], ...r.project };
+    (r.profiles || []).forEach(pr => { if (!ws.profiles.find(x => x.id === pr.id)) ws.profiles.push(pr); });
+    ws.projects[i] = np; save(); delete models[p.id]; await refreshLinkStatus(); closeModal(); renderTree(); renderTabs(); renderEditor(); loadModel(np, true);
+    toast('Reloaded from the folder');
+  } catch (e) { toast(e.message, true); }
+}
+function movedDialog(p, { review, moved }) {
+  const by = new Map(); // one entry per change, so that many requests cannot hide a server
+  for (const m of moved) { const k = JSON.stringify([m.to, m.from, m.why || '']); by.set(k, [...(by.get(k) || []), m.request]); }
+  const cut = s => { s = String(s || 'Unnamed').replace(/[\p{C}\s]+/gu, ' ').trim(); return s.length > 60 ? s.slice(0, 60) + '…' : s; };
+  const names = l => l.slice(0, 3).map(cut).join(', ') + (l.length > 3 ? ` and ${l.length - 3} more` : '');
+  modal(`<h3>Check where requests go · ${esc(cut(p.name))}</h3>
+    <p>The changed project folder sends ${plural(moved.length, 'request')} somewhere new. When you send ${moved.length === 1 ? 'it' : 'them'}, your saved passwords and variables go there too.</p>
+    <ul class="moved">${[...by].map(([k, l]) => { const [to, from, why] = JSON.parse(k); return `<li><b class="mono">${esc(to)}</b>${why.split('\n').filter(Boolean).map(w => `<div class="warn">${esc(w)}</div>`).join('')}<div class="muted">${from && from !== to ? `Before: <span class="mono">${esc(from)}</span> · ` : ''}${from ? '' : 'New: '}${esc(names(l))}</div></li>`; }).join('')}</ul>
+    <p class="muted">If you did not expect this, cancel and look at who changed the folder. Until you reload, SoapDeck keeps your version and does not write to the folder.</p>
+    <div class="row"><button id="mvCancel">Cancel</button><button id="mvOk" class="primary">Reload and use these servers</button></div>`, c => {
+    $('#mvCancel', c).onclick = closeModal;
+    $('#mvOk', c).onclick = () => reloadProject(p, review);
+    $('#mvCancel', c).focus();
+  });
+}
+
 function projectFileDialog(p) {
   const st = linkStatus[p.id];
   const stateText = !p.file ? '' : !st ? 'Checking…' : st.state === 'ok' ? 'Up to date' : st.state === 'changed' ? 'Changed outside SoapDeck (for example a git pull). Reload to take those changes; until then SoapDeck does not write to the folder.' : st.state === 'missing' ? 'The folder is gone. Save again to recreate it, or unlink.' : 'Writing failed: ' + esc(st.message || '');
@@ -1871,16 +1901,7 @@ function projectFileDialog(p) {
     };
     if (p.file) {
       $('#pfUnlink', c).onclick = () => { delete p.file; delete linkStatus[p.id]; save(); renderTree(); closeModal(); toast('Unlinked. The folder was left as it is.'); };
-      $('#pfReload', c).onclick = async () => {
-        try {
-          await flushSave();
-          const r = await api('project/reload', { body: { project: p } });
-          const i = ws.projects.indexOf(p); const np = { requests: [], suites: [], ...r.project };
-          (r.profiles || []).forEach(pr => { if (!ws.profiles.find(x => x.id === pr.id)) ws.profiles.push(pr); });
-          ws.projects[i] = np; save(); delete models[p.id]; await refreshLinkStatus(); closeModal(); renderTree(); renderTabs(); renderEditor(); loadModel(np, true);
-          toast('Reloaded from the folder');
-        } catch (e) { toast(e.message, true); }
-      };
+      $('#pfReload', c).onclick = () => reloadProject(p);
       if (!st) refreshLinkStatus().then(() => { if (linkStatus[p.id]) projectFileDialog(p); });
     } else {
       $('#pfSave', c).onclick = async () => {
