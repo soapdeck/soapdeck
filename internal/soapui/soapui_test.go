@@ -279,3 +279,30 @@ func TestImportMockService(t *testing.T) {
 		t.Errorf("response: %v", first)
 	}
 }
+
+// SoapUI's type names say the opposite of the labels its users see: "SOAP Fault Assertion" is the check that the answer
+// is not a fault.
+func TestFaultAssertionsKeepTheirMeaning(t *testing.T) {
+	src := `<con:soapui-project xmlns:con="http://eviware.com/soapui/config" name="P">
+	  <con:interface type="wsdl" name="B" definition="http://x/b.wsdl" soapVersion="1_1"><con:operation name="Op" action=""/></con:interface>
+	  <con:testSuite name="S"><con:testCase name="C"><con:testStep type="request" name="Call"><con:config><con:interface>B</con:interface><con:operation>Op</con:operation>
+	    <con:request name="Call"><con:endpoint>http://x/</con:endpoint><con:request>&lt;a/></con:request>
+	      <con:assertion type="SOAP Fault Assertion" name="Not SOAP Fault"/><con:assertion type="Not SOAP Fault Assertion" name="SOAP Fault"/>
+	    </con:request></con:config></con:testStep></con:testCase></con:testSuite></con:soapui-project>`
+	res, err := Convert([]byte(src))
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, _ := json.Marshal(res.Projects[0].Project)
+	var p suite.Project
+	if err := json.Unmarshal(b, &p); err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, a := range p.Suites[0].Cases[0].Steps[0].Assertions {
+		got = append(got, a.Type)
+	}
+	if strings.Join(got, " ") != "noFault fault" {
+		t.Errorf("Not SOAP Fault, SOAP Fault: got %v", got)
+	}
+}

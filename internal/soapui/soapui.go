@@ -571,10 +571,10 @@ func (im *importer) assertions(req *etree.Element, where string) []any {
 			} else {
 				add("xpath", p+" = "+want)
 			}
-		case "SOAP Fault Assertion":
-			add("fault", "")
-		case "Not SOAP Fault Assertion":
+		case "SOAP Fault Assertion": // SoapUI labels it "Not SOAP Fault"
 			add("noFault", "")
+		case "Not SOAP Fault Assertion": // and this one "SOAP Fault"
+			add("fault", "")
 		case "Response SLA Assertion":
 			add("maxTime", text(cfg, "SLA"))
 		case "GroovyScriptAssertion", "Script Assertion":
