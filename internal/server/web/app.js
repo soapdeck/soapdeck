@@ -11,7 +11,8 @@ async function api(path, opts = {}) {
     body: opts.body ? JSON.stringify(opts.body) : undefined,
     signal: opts.signal,
   });
-  const j = await r.json().catch(() => ({}));
+  if (r.status === 204) return {};
+  const j = await r.json().catch(e => { if (r.ok) throw new Error('The answer from SoapDeck was cut off: ' + e.message); return {}; });
   if (!r.ok) throw new Error(j.error || r.statusText);
   return j;
 }
@@ -63,8 +64,9 @@ const results = {};     // reqId -> {response, assertions, error}
 const ui = {};          // reqId -> {reqTab, resTab}
 const collapsed = {};
 
+let loaded = false; // nothing is saved before the stored workspace is here: it would be replaced by an empty one
 let saveTimer;
-function save() { clearTimeout(saveTimer); saveTimer = setTimeout(() => { saveTimer = 0; api('workspace', { method: 'PUT', body: ws }).catch(e => toast('Save failed: ' + e.message, true)); }, 400); }
+function save() { if (!loaded) return; clearTimeout(saveTimer); saveTimer = setTimeout(() => { saveTimer = 0; api('workspace', { method: 'PUT', body: ws }).catch(e => toast('Save failed: ' + e.message, true)); }, 400); }
 
 const findReq = id => { for (const p of ws.projects) { const r = p.requests.find(r => r.id === id); if (r) return { p, r }; } return null; };
 const profileOf = p => ws.profiles.find(x => x.id === p.profileId) || null;
@@ -1243,7 +1245,7 @@ function flushPending() { // best effort: keepalive requests survive page unload
   const body = JSON.stringify(ws);
   if (body.length < 60000) fetch('/api/workspace', { method: 'PUT', keepalive: true, headers: { 'X-SoapDeck-Token': TOKEN, 'Content-Type': 'application/json' }, body });
 }
-function flushSave() { clearTimeout(saveTimer); saveTimer = 0; return api('workspace', { method: 'PUT', body: ws }); }
+function flushSave() { if (!loaded) return Promise.reject(new Error('The workspace is not loaded.')); clearTimeout(saveTimer); saveTimer = 0; return api('workspace', { method: 'PUT', body: ws }); }
 
 // One-line label of an assertion result; a script shows its first meaningful line instead of all its code.
 function asrtLabel(a) {
@@ -2374,20 +2376,33 @@ document.addEventListener('keydown', e => {
   if ((e.ctrlKey || e.metaKey) && e.key === 'Enter' && activeReq && $('#modal').classList.contains('hidden')) { const f = findReq(activeReq); if (f) send(f.p, f.r); }
 });
 
-(async function boot() {
+async function boot() {
+  $('header').inert = $('main').inert = true;
   try {
     const w = await api('workspace');
+    if (!Array.isArray(w.projects || [])) throw new Error('The answer from SoapDeck is not a workspace.');
     ws = Object.assign(ws, w); ws.projects = (ws.projects || []).map(p => ({ requests: [], ...p })); ws.settings = { ...DEF_SETTINGS, ...(ws.settings || {}) }; ws.profiles = ws.profiles || []; if (!ws.envs || !ws.envs.length) ws.envs = [{ id: 'default', name: 'Default', vars: {} }];
     ws.workspaces = ws.workspaces && ws.workspaces.length ? ws.workspaces : [{ id: 'default', name: 'Default' }];
     if (!ws.workspaces.find(x => x.id === ws.activeWorkspace)) ws.activeWorkspace = ws.workspaces[0].id;
     if (!visEnvs().length) ws.envs.unshift({ id: uid(), name: 'Default', vars: {} });
     if (!visEnvs().find(e => e.id === ws.activeEnv)) ws.activeEnv = visEnvs()[0].id;
-  } catch (e) { toast('Could not load workspace: ' + e.message, true); }
+  } catch (e) { return loadFailed(e); }
+  loaded = true; $('header').inert = $('main').inert = false;
   applyUiSettings(); renderEnvSel(); renderTree(); renderTabs(); renderEditor();
   for (const p of ws.projects) loadModel(p);
   refreshLinkStatus();
   api('secrets').then(r => { if (r.lost) toast(`${plural(r.lost, 'saved secret')} cannot be decrypted right now and will be sent empty. SoapDeck keeps them; see Settings, Stored secrets.`, true); }).catch(() => { });
-})();
+}
+function loadFailed(e) {
+  modal(`<h3>Your workspace could not be loaded</h3><p>${esc(e.message)}</p>
+    <p class="muted">Your projects are still stored as they were. Nothing can be changed or saved until they are loaded.</p>
+    <div class="row"><button id="again" class="primary">Try again</button></div>`, c => {
+    const again = $('#again', c); again.focus();
+    again.onclick = () => { $('#modal').canClose = null; closeModal(); c.replaceChildren(); boot(); };
+  });
+  $('#modal').canClose = () => false;
+}
+boot();
 
 // Tell the server this page is open; the desktop shell exits when its last page goes away.
 {

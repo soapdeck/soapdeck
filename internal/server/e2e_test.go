@@ -1,9 +1,9 @@
 package server
 
-// End-to-end UI test: runs the real web UI in a headless Chromium-family browser (Chrome, Edge, Chromium)
-// against a fake SOAP service. A test-only script (testdata/e2e.js) is injected into the page; it drives the
-// UI the way a user would and posts its results back. Skipped when no browser is installed, with -short,
-// or with SOAPDECK_E2E=0. SOAPDECK_BROWSER picks a specific browser binary.
+// End-to-end UI tests: they run the real web UI in a headless Chromium-family browser (Chrome, Edge, Chromium)
+// against a fake SOAP service. Test-only scripts (testdata/ui.js and the steps of the test) are injected into the
+// page; they drive the UI the way a user would and post their results back. Skipped when no browser is installed,
+// with -short, or with SOAPDECK_E2E=0. SOAPDECK_BROWSER picks a specific browser binary.
 
 import (
 	"bytes"
@@ -18,6 +18,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -112,17 +113,6 @@ type e2eResult struct {
 }
 
 func TestE2EUserInterface(t *testing.T) {
-	if testing.Short() || os.Getenv("SOAPDECK_E2E") == "0" {
-		t.Skip("end-to-end UI test disabled")
-	}
-	br, ok := desktop.Find()
-	if !ok {
-		t.Skip("no Chromium-family browser installed")
-	}
-	script, err := os.ReadFile("testdata/e2e.js")
-	if err != nil {
-		t.Fatal(err)
-	}
 	wsdl, _ := filepath.Abs("../../testdata/calc.wsdl")
 	soapuiProject, _ := filepath.Abs("../../testdata/soapui/calc-soapui-project.xml")
 
@@ -139,15 +129,82 @@ func TestE2EUserInterface(t *testing.T) {
 	if err := os.WriteFile(hostile, hostileProject(soap.URL), 0o644); err != nil {
 		t.Fatal(err)
 	}
+	runUI(t, s.Handler(), "e2e.js", hits, map[string]string{"soap": soap.URL, "wsdl": filepath.ToSlash(wsdl), "soapui": filepath.ToSlash(soapuiProject), "hostile": filepath.ToSlash(hostile)})
+}
+
+// When the workspace does not load at the start, the page must not save the empty one it begins with. The database is
+// one whose secrets cannot be decrypted, so the test also covers what the UI says about those.
+func TestE2EWorkspaceThatDoesNotLoad(t *testing.T) {
+	dir := t.TempDir()
+	s, err := New(dir, "e2e-token")
+	if err != nil {
+		t.Fatal(err)
+	}
+	stored := `{"projects":[{"id":"p","name":"Stored project","raw":true,"requests":[{"id":"r","name":"Stored request","body":"<x/>"}]}],
+	  "envs":[{"id":"e","name":"Prod","vars":{"password":"hunter2"}}],"activeEnv":"e"}`
+	if err := s.DB.SaveWorkspace([]byte(stored)); err != nil {
+		t.Fatal(err)
+	}
+	s.Close()
+	if err := os.Remove(filepath.Join(dir, "secret.key")); err != nil {
+		t.Fatal(err)
+	}
+	if s, err = New(dir, "e2e-token"); err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+
+	app, hits := s.Handler(), &hitLog{}
+	var loads atomic.Int32
+	runUI(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/workspace" {
+			hits.add(r.Method)
+			switch {
+			case r.Method != http.MethodGet:
+			case loads.Add(1) == 1:
+				jsonErr(w, 500, "database is locked")
+				return
+			case loads.Load() == 2: // the connection breaks halfway through the answer
+				w.Header().Set("Content-Type", "application/json")
+				w.Header().Set("Content-Length", "1000")
+				_, _ = io.WriteString(w, `{"projects":[`)
+				return
+			}
+		}
+		app.ServeHTTP(w, r)
+	}), "startup.js", hits, nil)
+
+	b, err := s.DB.Workspace()
+	if err != nil || !strings.Contains(string(b), "Stored request") {
+		t.Errorf("the stored workspace is gone: %v\n%s", err, b)
+	}
+}
+
+// runUI opens the UI of app in a browser and runs the steps in testdata/<steps> there, with cfg as window.E2E.
+func runUI(t *testing.T, app http.Handler, steps string, hits *hitLog, cfg map[string]string) {
+	t.Helper()
+	if testing.Short() || os.Getenv("SOAPDECK_E2E") == "0" {
+		t.Skip("end-to-end UI test disabled")
+	}
+	br, ok := desktop.Find()
+	if !ok {
+		t.Skip("no Chromium-family browser installed")
+	}
+	config, _ := json.Marshal(cfg)
+	script := append([]byte("window.E2E = "), config...)
+	for _, f := range []string{"ui.js", steps} {
+		b, err := os.ReadFile(filepath.Join("testdata", f))
+		if err != nil {
+			t.Fatal(err)
+		}
+		script = append(append(script, ";\n"...), b...)
+	}
 
 	results := make(chan e2eResult, 1)
-	app := s.Handler()
-	cfg, _ := json.Marshal(map[string]string{"soap": soap.URL, "wsdl": filepath.ToSlash(wsdl), "soapui": filepath.ToSlash(soapuiProject), "hostile": filepath.ToSlash(hostile)})
 	h := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/e2e.js":
 			w.Header().Set("Content-Type", "text/javascript")
-			fmt.Fprintf(w, "window.E2E = %s;\n", cfg)
 			w.Write(script)
 		case "/e2e/hits":
 			_ = json.NewEncoder(w).Encode(hits.all())
