@@ -29,6 +29,7 @@ These are the security properties SoapDeck aims for. A way around any of them is
 - The MCP server is read-only unless started with `-allow-send`, and only sends to hosts allowed with `-allow-host` when that is set. Without it, saved logins and variables only go to hosts that the projects use. An address the agent gives to `load_wsdl` is held to the same hosts and never gets variables filled in.
 - An imported project is only ever written to a folder you picked, and symbolic links inside project folders are not followed.
 - A redirect to another host, or from https to http, is not followed when sending a message.
+- Commands and code that SoapDeck writes for you to copy treat names, addresses and messages from a project as text, so a shell or compiler finds nothing to run in them. Your own code templates decide their quoting themselves.
 - Variable values are not sent to a WSDL address from an imported project before you have seen its servers and agreed.
 
 Opening a project file from someone else should never run code outside these sandboxes or send your stored secrets anywhere.

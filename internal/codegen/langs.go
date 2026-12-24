@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"net/url"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -13,7 +14,38 @@ import (
 
 func sq(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }
 
-func psq(s string) string { return "'" + strings.ReplaceAll(s, "'", "''") + "'" }
+// psQuotes are the characters PowerShell reads as a single quote.
+const psQuotes = "'\u2018\u2019\u201a\u201b"
+
+func psq(s string) string {
+	var b strings.Builder
+	for _, r := range s {
+		if strings.ContainsRune(psQuotes, r) {
+			b.WriteRune(r)
+		}
+		b.WriteRune(r)
+	}
+	return "'" + b.String() + "'"
+}
+
+// marker returns a word that is not in s, to end a here-document that holds s.
+func marker(word, s string) string {
+	m := word
+	for i := 1; strings.Contains(s, m); i++ {
+		m = word + "_" + strconv.Itoa(i)
+	}
+	return m
+}
+
+var plainArg = regexp.MustCompile(`^[\w./:@%+=,\\-]+$`)
+
+// noteArg is a file name for a command in a note, quoted when a shell could read it as anything else.
+func noteArg(s string) string {
+	if plainArg.MatchString(s) {
+		return s
+	}
+	return sq(s)
+}
 
 func phpq(s string) string {
 	return "'" + strings.ReplaceAll(strings.ReplaceAll(s, `\`, `\\`), "'", `\'`) + "'"
@@ -133,13 +165,17 @@ func (p *prep) curl() string {
 		l.add("  -x %s \\", sq(p.proxy))
 	}
 	l.add("  --max-time %d \\", p.timeout)
-	l.add("  --data-binary @- <<'SOAP'")
-	l.add("%s", strings.TrimRight(p.body, "\n"))
-	l.add("SOAP")
+	body := strings.TrimRight(p.body, "\n")
+	end := marker("SOAP", body)
+	l.add("  --data-binary @- <<'%s'", end)
+	l.add("%s", body)
+	l.add("%s", end)
 	return l.String()
 }
 
 // ---------- PowerShell ----------
+
+var psHereEnd = regexp.MustCompile("[" + psQuotes + "]@")
 
 func (p *prep) powershell() string {
 	var l lines
@@ -154,9 +190,14 @@ func (p *prep) powershell() string {
 	case "bearer":
 		l.add("$headers['Authorization'] = 'Bearer ' + %s", p.token.ps())
 	}
-	l.add("$body = @'")
-	l.add("%s", strings.TrimRight(p.body, "\n"))
-	l.add("'@")
+	body := strings.TrimRight(p.body, "\n")
+	if psHereEnd.MatchString(body) {
+		l.add("$body = %s", psq(body))
+	} else {
+		l.add("$body = @'")
+		l.add("%s", body)
+		l.add("'@")
+	}
 	l.add("")
 	l.add("$params = @{")
 	l.add("    Uri             = %s", psq(p.url))
@@ -206,9 +247,8 @@ func orEmptyPS(s secret) string {
 
 func pyBlock(s string) string {
 	s = strings.ReplaceAll(s, `\`, `\\`)
-	s = strings.ReplaceAll(s, `"""`, `\"\"\"`)
-	if strings.HasSuffix(s, `"`) {
-		s = s[:len(s)-1] + `\"`
+	if strings.Contains(s, `"""`) || strings.HasSuffix(s, `"`) {
+		s = strings.ReplaceAll(s, `"`, `\"`)
 	}
 	return `"""` + s + `"""`
 }
@@ -230,12 +270,12 @@ func (p *prep) pyAuth(imports *[]string) string {
 
 func (p *prep) pyTLS() (cert, verify string) {
 	if p.p12File != "" {
-		p.note("requests cannot read PKCS#12: convert it with  openssl pkcs12 -in %s -out client.pem -nodes  and use cert=\"client.pem\".", p.p12File)
+		p.note("requests cannot read PKCS#12: convert it with  openssl pkcs12 -in %s -out client.pem -nodes  and use cert=\"client.pem\".", noteArg(p.p12File))
 		cert = pyq("client.pem")
 	} else if p.certFile != "" {
 		cert = "(" + pyq(p.certFile) + ", " + pyq(p.keyFile) + ")"
 		if p.keyPass.val != "" {
-			p.note("requests needs the private key without a password: openssl pkey -in %s -out client-nopass.key", p.keyFile)
+			p.note("requests needs the private key without a password: openssl pkey -in %s -out client-nopass.key", noteArg(p.keyFile))
 		}
 	}
 	if p.insecure {
@@ -378,7 +418,9 @@ func (p *prep) node() string {
 
 func javaBlock(s string) string {
 	s = strings.ReplaceAll(s, `\`, `\\`)
-	s = strings.ReplaceAll(s, `"""`, `\"""`)
+	if strings.Contains(s, `"""`) {
+		s = strings.ReplaceAll(s, `"`, `\"`)
+	}
 	if !strings.HasSuffix(s, "\n") {
 		s += "\n"
 	}
@@ -414,7 +456,7 @@ func (p *prep) java() string {
 	}
 	tlsCtx := p.p12File != "" || p.caFile != ""
 	if p.certFile != "" && p.p12File == "" {
-		p.note("Java reads client certificates from PKCS#12: openssl pkcs12 -export -in %s -inkey %s -out client.p12", p.certFile, p.keyFile)
+		p.note("Java reads client certificates from PKCS#12: openssl pkcs12 -export -in %s -inkey %s -out client.p12", noteArg(p.certFile), noteArg(p.keyFile))
 	}
 	if p.insecure {
 		p.note("The generated Java code checks the server certificate; the connection profile skips that check.")
@@ -590,12 +632,12 @@ func (p *prep) goCode() string {
 		imports["crypto/tls"] = true
 		b.add("\ttlsConfig := &tls.Config{}")
 		if p.p12File != "" {
-			p.note("Go reads PEM: convert the PKCS#12 file with  openssl pkcs12 -in %s -out client.pem -nodes  (certificate and key in one file).", p.p12File)
+			p.note("Go reads PEM: convert the PKCS#12 file with  openssl pkcs12 -in %s -out client.pem -nodes  (certificate and key in one file).", noteArg(p.p12File))
 			b.add("\tcert, err := tls.LoadX509KeyPair(\"client.pem\", \"client.pem\")")
 		} else if p.certFile != "" {
 			b.add("\tcert, err := tls.LoadX509KeyPair(%s, %s)", goq(p.certFile), goq(p.keyFile))
 			if p.keyPass.val != "" {
-				p.note("Go needs the private key without a password: openssl pkey -in %s -out client-nopass.key", p.keyFile)
+				p.note("Go needs the private key without a password: openssl pkey -in %s -out client-nopass.key", noteArg(p.keyFile))
 			}
 		}
 		if p.certFile != "" || p.p12File != "" {
@@ -659,9 +701,11 @@ func (p *prep) goCode() string {
 func (p *prep) php() string {
 	var l lines
 	l.add("<?php")
-	l.add("$body = <<<'XML'")
-	l.add("%s", strings.TrimRight(p.body, "\n"))
-	l.add("XML;")
+	body := strings.TrimRight(p.body, "\n")
+	end := marker("XML", body)
+	l.add("$body = <<<'%s'", end)
+	l.add("%s", body)
+	l.add("%s;", end)
 	l.add("")
 	l.add("$ch = curl_init(%s);", phpq(p.url))
 	l.add("curl_setopt_array($ch, [")

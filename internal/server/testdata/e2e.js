@@ -268,5 +268,32 @@
     click(q('#btnCfg')); click(q('#btnProfiles')); await until(() => q('#modal #sel'), 'profiles dialog'); noInjection('profiles dialog'); closeModal();
   });
 
+  step('the CLI buttons copy names as text, not as commands', async () => {
+    const copied = [], real = navigator.clipboard.writeText;
+    navigator.clipboard.writeText = async t => { copied.push(t); };
+    const evil = "it's $(touch PWNED)`touch PWNED`\"; touch PWNED; \"";
+    const p = { id: 'cli', name: evil, raw: true, requests: [{ id: 'clir', name: evil, endpoint: C.soap, body: '<a/>', load: { users: '1; touch PWNED', rateLimit: '0.5' } }],
+      suites: [{ id: 'clis', name: evil, cases: [] }, { id: 'clin', name: 'Nightly run 2', cases: [] }] };
+    ws.projects.push(p);
+    try {
+      openSuite('clis'); click(await until(() => q('#scli'), 'the CLI button of the suite'));
+      openLoad(p.requests[0]); click(await until(() => q('#lcli'), 'the CLI button of the load test'));
+      openSuite('clin'); click(await until(() => q('#scli'), 'the CLI button of the second suite'));
+      await until(() => copied.length === 3, 'three commands');
+      const quoted = `'it'\\''s $(touch PWNED)\`touch PWNED\`"; touch PWNED; "'`;
+      assert(copied[0].startsWith(`soapdeck test -project ${quoted} -suite ${quoted} `), 'suite: ' + copied[0]);
+      assert(copied[1].startsWith(`soapdeck load -project ${quoted} -request ${quoted} `) && copied[1].includes(' -users 1 ') && !copied[1].includes('-users 1;') && copied[1].includes(' -rate 0.5 '), 'load test: ' + copied[1]);
+      assert(copied[2].includes(' -suite "Nightly run 2" '), 'a plain name: ' + copied[2]);
+      // cmd and PowerShell share no quoting that covers every name: use the id, or copy nothing
+      const win = (name, id) => cliArg({ name, id }, name, true);
+      assert(win('Smoke & more', 'x') === '"Smoke & more"', 'Windows: ' + win('Smoke & more', 'x'));
+      for (const bad of ['$(calc)', '`calc`', 'a"&calc', 'a\u201d;calc', '%PATH%', 'dir\\', 'a\ncalc']) {
+        assert(win(bad, 's1') === 's1', 'Windows: ' + win(bad, 's1'));
+        let err; try { win(bad, '$(calc)'); } catch (e) { err = e; }
+        assert(err, 'Windows: a command was made from ' + bad);
+      }
+    } finally { navigator.clipboard.writeText = real; ws.projects.splice(ws.projects.indexOf(p), 1); for (let i = openTabs.length; i--;) if (/cli[srn]$/.test(openTabs[i])) openTabs.splice(i, 1); activeReq = null; renderTree(); renderTabs(); renderEditor(); }
+  });
+
   run();
 })();

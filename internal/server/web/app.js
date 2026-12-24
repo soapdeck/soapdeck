@@ -1310,7 +1310,7 @@ function renderSuite(p, su, ed) {
   }
   if (running) $('#sstop', bar).onclick = () => st.run.ctl.abort(); else $('#srun', bar).onclick = () => runSuite(p, su);
   $('#sjun', bar).onclick = () => { const l = document.createElement('a'); l.href = URL.createObjectURL(new Blob([st.run.junit], { type: 'application/xml' })); l.download = su.name.replace(/\W+/g, '_') + '-junit.xml'; l.click(); };
-  $('#scli', bar).onclick = () => { const cmd = `soapdeck test -project "${cliProject(p)}" -suite "${su.name}"${(ws.envs.find(e => e.id === ws.activeEnv) || {}).name ? ` -env "${ws.envs.find(e => e.id === ws.activeEnv).name}"` : ''} -junit report.xml`; navigator.clipboard.writeText(cmd).then(() => toast('Copied: ' + cmd)); };
+  $('#scli', bar).onclick = () => copyCommand(() => `soapdeck test -project ${cliArg(p, cliProject(p))} -suite ${cliArg(su)}${cliEnv()} -junit report.xml`);
 
   const split = div('split'); ed.append(split);
   const left = div('pane'); left.style.cssText = 'flex:none;width:270px';
@@ -1534,7 +1534,11 @@ function renderLoad(p, r, ed, su) {
     ${running ? `<button id="lstop" class="danger">${icon('stop')} Stop</button>` : `<button id="lrun" class="primary">${icon('play')} Start</button>`}<button id="lcli" class="ghost" title="Copy the command for CI">CLI</button>`;
   ed.append(bar);
   if (running) $('#lstop', bar).onclick = () => run.ctl.abort(); else $('#lrun', bar).onclick = () => runLoad(p, r);
-  $('#lcli', bar).onclick = () => { const target=su ? `-suite "${su.name}" -case "${r.name}"` : `-request "${r.name}"`;const cmd = `soapdeck load -project "${cliProject(p)}" ${target} -users ${c.users}${c.durationSec ? ' -duration ' + c.durationSec : ''}${c.maxRequests ? ' -requests ' + c.maxRequests : ''}${c.rampSec ? ' -ramp ' + c.rampSec : ''}${c.rateLimit ? ' -rate ' + c.rateLimit : ''}${c.thinkMs ? ' -think ' + c.thinkMs : ''}${c.timeoutSec?' -timeout '+c.timeoutSec:''}${c.assertions&&!su?' -assertions':''} -max-error-pct 1`; navigator.clipboard.writeText(cmd).then(() => toast('Copied: ' + cmd)); };
+  $('#lcli', bar).onclick = () => copyCommand(() => {
+    const target = su ? `-suite ${cliArg(su)} -case ${cliArg(r)}` : `-request ${cliArg(r)}`;
+    const num = (flag, v) => { v = parseFloat(v); return v > 0 ? ` -${flag} ${v}` : ''; }; // a project file can hold anything here
+    return `soapdeck load -project ${cliArg(p, cliProject(p))} ${target}${cliEnv()}${num('users', c.users)}${num('duration', c.durationSec)}${num('requests', c.maxRequests)}${num('ramp', c.rampSec)}${num('rate', c.rateLimit)}${num('think', c.thinkMs)}${num('timeout', c.timeoutSec)}${c.assertions && !su ? ' -assertions' : ''} -max-error-pct 1`;
+  });
 
   const body = div('body'); body.style.cssText = 'overflow:auto;flex:1;padding:14px'; ed.append(body);
   const cfg = div('grid2'); cfg.style.cssText = 'grid-template-columns:repeat(4,auto 1fr);gap:8px 10px;align-items:center;margin-bottom:12px';
@@ -2151,6 +2155,23 @@ function cliProject(p) {
   if (ws.projects.filter(x => x.name === p.name).length < 2) return p.name;
   const w = ws.workspaces.find(x => x.id === (p.workspace || 'default'));
   return w ? w.name + '/' + p.name : p.name;
+}
+// cliArg quotes a name for a command that people paste into a shell. Names come from project files other people made, so
+// a shell must not find anything to run in them. In Windows the command may end up in cmd or in PowerShell, which have no
+// quoting in common for some characters; the id takes the name's place then.
+function cliArg(x, text = x.name, win = /Win/i.test(navigator.platform)) {
+  text = String(text);
+  const control = /[\p{Cc}\u2028\u2029]/u.test(text);
+  if (!control && /^[\p{L}\p{N} _.,:/@+=()-]+$/u.test(text)) return `"${text}"`;
+  if (!control && !win) return `'${text.replace(/'/g, `'\\''`)}'`;
+  if (!control && !/["\u201c-\u201f$`%]|\\$/.test(text)) return `"${text}"`;
+  if (/^\w[\w-]*$/.test(x.id)) return x.id;
+  throw new Error(`Rename “${text}” to copy this command: a shell could read parts of the name as code`);
+}
+function cliEnv() { const e = ws.envs.find(e => e.id === ws.activeEnv); return e && e.name ? ' -env ' + cliArg(e) : ''; }
+function copyCommand(make) {
+  let cmd; try { cmd = make(); } catch (e) { return toast(e.message, true); }
+  navigator.clipboard.writeText(cmd).then(() => toast('Copied: ' + cmd));
 }
 function tabExists(id) {
   if (id.startsWith('mock:')) return ws.projects.some(p => 'mock:' + p.id === id && inWs(p));
