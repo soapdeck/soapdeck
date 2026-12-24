@@ -121,6 +121,59 @@
     await until(() => /4711/.test(q('.xed textarea').value), 'kept value in the body');
   });
 
+  step('mock: an added response is used, and log entries open', async () => {
+    const mockNode = () => treeNode('Mock service');
+    click(mockNode());
+    await until(() => q('.mo-add'), 'the operations of the mock');
+    const ops = () => qa('.mo-h').length, all = ops();
+    click(q('.mo-add [data-a=r]'));
+    await until(() => q('#mv'), 'the new response');
+    type(q('#rn'), 'For one hundred'); type(q('#mt'), 'contains');
+    type(await until(() => q('#mv'), 'the condition'), '>100<');
+    click(q('#mtog'));
+    const url = (await until(() => q('.stat code') && q('#mcopy') && q('.stat code'), 'the mock to start')).textContent;
+    const envelope = a => `<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/"><s:Body><Add xmlns="http://example.com/calc"><a>${a}</a><b>1</b></Add></s:Body></s:Envelope>`;
+    try {
+      for (const a of [100, 7]) await api('send', { body: { request: { endpoint: url, soapVersion: '1.1', body: envelope(a), headers: {} }, noHistory: true } });
+      const rows = await until(() => { const r = qa('#mlog .body > .node'); return r.length === 2 && r; }, 'two log entries');
+      const used = rows.map(r => r.textContent).join(' ');
+      assert(/For one hundred/.test(used) && /Response 1/.test(used), 'responses used: ' + used);
+      click(rows[0]);
+      await until(() => qa('#mlog pre').length === 2, 'the request and reply of the entry');
+      click(mockNode()); renderEditor();
+      assert(ops() === all && q('#rn'), `after opening a log entry ${ops()} of ${all} operations are left`);
+    } finally { if (q('#mtog.danger')) click(q('#mtog')); }
+    await until(() => q('#mtog.primary'), 'the mock to stop');
+  });
+
+  step('attachments: Choose… embeds the file', async () => {
+    const real = HTMLInputElement.prototype.click;
+    HTMLInputElement.prototype.click = function () { // stands in for the file dialog
+      if (this.type !== 'file') return real.call(this);
+      const d = new DataTransfer(); d.items.add(new File(['hello'], 'note.txt', { type: 'text/plain' }));
+      this.files = d.files; this.dispatchEvent(new Event('change'));
+    };
+    try {
+      click(q('.mo-r'));
+      const host = await until(() => q('#ratt'), 'the attachments');
+      click(button('+ Add attachment', host));
+      click(button('Choose…', host));
+      await until(() => qa('input', host).some(i => i.value === 'text/plain'), 'the chosen file');
+      const list = Object.values(ws.projects[0].mock.ops).flatMap(o => o.responses).flatMap(r => r.attachments || []);
+      assert(list.length === 1 && atob(list[0].base64) === 'hello' && list[0].filename === 'note.txt', 'attachment is ' + JSON.stringify(list));
+    } finally { HTMLInputElement.prototype.click = real; }
+  });
+
+  step('decimals in number fields become whole numbers', async () => {
+    const o = {}, host = document.createElement('div');
+    host.innerHTML = '<input type="number" id="a"><input type="number" id="b" step="any">';
+    bind(host, o, { a: 'a', b: 'b' });
+    for (const [typed, want] of [['0.5', 1], ['1500', 1500], ['2.4', 2], ['-3', -3], ['', 0], ['1e30', 2147483647]]) {
+      type(q('#a', host), typed); assert(o.a === want, `${typed} is saved as ${o.a}`);
+    }
+    type(q('#b', host), '0.5'); assert(o.b === 0.5, 'a rate may have decimals: ' + o.b);
+  });
+
   step('import a SoapUI project', async () => {
     click(q('#btnAdd'));
     click(await until(() => q('#impLink'), 'import link in the Add dialog'));

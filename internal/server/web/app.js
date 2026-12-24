@@ -689,7 +689,7 @@ function switchEnvelope(r) { // keep the envelope namespace in sync with the SOA
   r.body = r.body.replace(/http:\/\/schemas\.xmlsoap\.org\/soap\/envelope\/|http:\/\/www\.w3\.org\/2003\/05\/soap-envelope/g, to);
 }
 
-function pickFile(cb) {
+function pickAttachment(cb) {
   const i = document.createElement('input'); i.type = 'file';
   i.onchange = () => {
     const f = i.files[0]; if (!f) return;
@@ -708,7 +708,7 @@ function attachEditor(host, list, onchange) {
       n.oninput = () => { a.name = n.value; onchange(); }; t.oninput = () => { a.contentType = t.value; onchange(); };
       f.oninput = () => { a.file = f.value; if (f.value) { a.base64 = ''; } onchange(); };
       if (a.base64) { f.placeholder = `embedded: ${a.filename || 'file'} (${Math.round(a.base64.length * 0.75 / 1024)} KB)`; }
-      ch.onclick = () => pickFile((fn, ty, b64) => { a.base64 = b64; a.file = ''; a.filename = fn; if (!a.name) a.name = fn.replace(/\W+/g, '_'); if (!a.contentType) a.contentType = ty; onchange(); draw(); });
+      ch.onclick = () => pickAttachment((fn, ty, b64) => { a.base64 = b64; a.file = ''; a.filename = fn; if (!a.name) a.name = fn.replace(/\W+/g, '_'); if (!a.contentType) a.contentType = ty; onchange(); draw(); });
       cp.onclick = () => navigator.clipboard.writeText('${attachment:' + a.name + '}').then(() => toast('Placeholder copied — paste it into the body'));
       rm.onclick = () => { list.splice(i, 1); onchange(); draw(); };
       host.append(row);
@@ -770,8 +770,10 @@ function authPane(body, r) {
   };
   sel.onchange = () => { a.type = sel.value; save(); draw(); }; draw();
 }
+// Number fields hold whole numbers, as the Go side does. Those with step="any" may have decimals.
+function wholeNumber(el) { const n = +el.value || 0; return el.step === 'any' ? n : Math.max(-2147483648, Math.min(2147483647, Math.round(n))); }
 function bind(root, obj, map) {
-  for (const [id, key] of Object.entries(map)) { const el = $('#' + id, root); if (!el) continue; if (el.type === 'checkbox') { el.checked = !!obj[key]; el.onchange = () => { obj[key] = el.checked; save(); }; } else { el.value = obj[key] ?? ''; el.oninput = el.onchange = () => { obj[key] = el.type === 'number' ? +el.value : el.value; save(); }; } }
+  for (const [id, key] of Object.entries(map)) { const el = $('#' + id, root); if (!el) continue; if (el.type === 'checkbox') { el.checked = !!obj[key]; el.onchange = () => { obj[key] = el.checked; save(); }; } else { el.value = obj[key] ?? ''; el.oninput = el.onchange = () => { obj[key] = el.type === 'number' ? wholeNumber(el) : el.value; save(); }; } }
 }
 // ---------- folds: collapsible sections with a status line and an optional on/off switch ----------
 const foldState = (() => { try { return JSON.parse(localStorage.getItem('soapdeck.folds') || '{}'); } catch { return {}; } })();
@@ -1188,7 +1190,7 @@ function renderMock(p, ed) {
       ${['xpath','script'].includes(os.dispatch) ? `<label>Response name</label><textarea style="grid-column:span 3;height:65px" id="expression" spellcheck="false" placeholder="${os.dispatch === 'script' ? `return xpath('//*:Type') === 'A' ? 'First' : 'Other';` : '//*:ResponseName'}"></textarea><label>Fallback</label><select id="fallback"><option value="">Fault</option>${os.responses.map(x=>`<option>${esc(x.name)}</option>`).join('')}</select><span></span><span></span>` : ''}
       <label>Packaging</label><select id="rpk"><option value="">plain XML</option><option value="mtom">MTOM / XOP</option><option value="swa">SwA</option></select><label>Attachments</label><div id="ratt"></div>
       </div><div style="margin-top:8px;display:flex;gap:6px"><button id="fmt" class="ghost small">Format</button><button id="rst" class="ghost small">Reset to sample</button><button id="del" class="ghost small danger">Delete response</button>
-      ${os.dispatch === 'match' ? '<span class="muted">Responses are tried top to bottom; put a catch-all (“always”) last.</span>' : ''}</div>`;
+      ${os.dispatch === 'match' ? '<span class="muted">Conditions are tried top to bottom. A response used “always” answers when none of them fits.</span>' : ''}</div>`;
     right.append(head);
     resp.attachments = resp.attachments || [];
     bind(head, resp, { rn: 'name', rs: 'status', rd: 'delayMs', mt: 'matchType', mv: 'matchValue', expected:'expected', rpk: 'packaging' });
@@ -1217,9 +1219,9 @@ function renderMockLog(p) {
     const k = e.time + e.remote;
     const row = div('node'); row.style.cssText = 'font-family:var(--mono);font-size:12px;gap:12px';
     row.innerHTML = `<span class="muted">${esc(e.time)}</span><span class="${e.status < 300 ? 'ok' : 'err'}">${e.status}</span><span>${esc(e.operation || '(unmatched)')}</span><span class="muted">→ ${esc(e.response || '—')}</span><span class="muted">${e.durationMs}ms</span>${e.parts && e.parts.length ? `<span title="${e.parts.map(p => esc(p.contentId) + ' ' + p.size + 'B').join(', ')}">📎 ${e.parts.length}</span>` : ''}${e.clientCn ? `<span class="ok" title="client certificate">🔒 ${esc(e.clientCn)}</span>` : ''}`;
-    row.onclick = () => { st.open = st.open === k ? null : k; renderMockLog(p); };
+    row.onclick = () => { st.openEntry = st.openEntry === k ? null : k; renderMockLog(p); };
     b.append(row);
-    if (st.open === k) {
+    if (st.openEntry === k) {
       const d = div(''); d.style.cssText = 'display:grid;grid-template-columns:1fr 1fr;gap:10px;margin:4px 0 10px';
       d.innerHTML = `<div><div class="section">Request</div><pre class="xml">${hl(prettyXml(e.request))}</pre></div><div><div class="section">Reply</div><pre class="xml">${hl(prettyXml(e.reply))}</pre></div>`;
       b.append(d);
@@ -1538,7 +1540,7 @@ function renderLoad(p, r, ed, su) {
   const cfg = div('grid2'); cfg.style.cssText = 'grid-template-columns:repeat(4,auto 1fr);gap:8px 10px;align-items:center;margin-bottom:12px';
   cfg.innerHTML = `<label>Virtual users</label><input id="lu" type="number" min="1" max="1000"><label>Duration (s)</label><input id="ld" type="number" min="0" title="0 = run until the request count is reached">
     <label>Max requests</label><input id="lm" type="number" min="0" title="0 = unlimited (use duration)"><label>Ramp-up (s)</label><input id="lr" type="number" min="0">
-    <label>Rate limit (req/s)</label><input id="lq" type="number" min="0" title="Total across all users; 0 = as fast as possible"><label>Think time (ms)</label><input id="lt" type="number" min="0">
+    <label>Rate limit (req/s)</label><input id="lq" type="number" min="0" step="any" title="Total across all users; 0 = as fast as possible"><label>Think time (ms)</label><input id="lt" type="number" min="0">
     <label>Timeout (s)</label><input id="lo" type="number" min="0" title="0 = connection profile default"><label>Assertions</label><div class="check"><input type="checkbox" id="la"> failed = error</div>`;
   const lp = div('panel'); lp.style.margin = '0 0 12px'; lp.innerHTML = '<h4>Load profile</h4>'; cfg.style.margin = '0'; cfg.style.padding = '12px'; cfg.style.borderTop = '1px solid var(--line)'; lp.append(cfg); body.append(lp);
   bind(cfg, c, { lu: 'users', ld: 'durationSec', lm: 'maxRequests', lr: 'rampSec', lq: 'rateLimit', lt: 'thinkMs', lo: 'timeoutSec', la: 'assertions' });

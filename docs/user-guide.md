@@ -252,7 +252,7 @@ Every WSDL project has a **Mock service**. It answers each operation with a samp
 
 | Dispatch | How it picks |
 |---|---|
-| First matching response | The first response whose **Use when** condition matches the request. Put an **always** response last. |
+| First matching response | The first response whose **Use when** condition matches the request. A response used **always** answers when no condition fits. |
 | Round-robin | The next response on each call. |
 | XPath → name | An expression that returns a response name, such as `if (//*:SKU = 'ABC-123') then 'InStock' else 'Other'`. |
 | JavaScript → name | A script, for example `return xpath('//*:SKU') === 'ABC-123' ? 'InStock' : 'Other';` |
