@@ -246,7 +246,7 @@ Look at **Errors** before anything else. A low average can hide slow calls, so r
 
 ## Mock services
 
-Every WSDL project has a **Mock service**. It answers each operation with a sample response, which you can edit while it runs.
+Every WSDL project has a **Mock service**. It answers each operation with a sample response, which you can edit while it runs. Clients that want the WSDL find it at the mock's address with `?wsdl` added, with the mock as the address of the service.
 
 - **Operations** on the left lists every operation as a foldable group. Click an operation to see its responses, and use **+ Response** or **+ Fault** under them to add more. A dot marks an operation whose responses you have changed. With more than six operations, a filter box and **Expand all** / **Collapse all** appear.
 - Set the HTTP status and delay of each response.

@@ -1336,7 +1336,7 @@ function renderMock(p, ed) {
   $('#mtog', bar).onclick = () => run ? stopMock(p) : startMock(p);
 
   const info = div('stat');
-  if (run) info.innerHTML = `<span>Endpoint:</span> <code>${esc(st.status.url)}</code> <button class="small ghost" id="mcopy">Copy</button>${st.status.selfSigned ? ' <button class="small ghost" id="mcert" title="Add as extra CA in a connection profile to trust this mock">Copy self-signed cert (PEM)</button>' : ''}`;
+  if (run) info.innerHTML = `<span>Endpoint:</span> <code>${esc(st.status.url)}</code> <button class="small ghost" id="mcopy">Copy</button> <span class="muted">WSDL: add <code>?wsdl</code></span>${st.status.selfSigned ? ' <button class="small ghost" id="mcert" title="Add as extra CA in a connection profile to trust this mock">Copy self-signed cert (PEM)</button>' : ''}`;
   else info.innerHTML = '<span class="muted">Responses use the WSDL-generated samples. Edit them, then Start. Edits apply live while running. Placeholders: <code>${req.Name}</code> (text of element Name in the request), <code>${=uuid}</code> <code>${=now}</code> <code>${=random}</code></span>';
   if (st.status.error) info.innerHTML += `<span class="err">${esc(st.status.error)}</span>`;
   ed.append(info);
@@ -1451,7 +1451,7 @@ function renderMock(p, ed) {
     const os = cur.st;
     const head = div('body'); head.style.cssText = 'flex:none;border-bottom:1px solid var(--line)';
     head.innerHTML = `<div class="grid2" style="grid-template-columns:110px 1fr 110px 1fr">
-      <label>Name</label><input id="rn"><label>HTTP status</label><input id="rs" type="number">
+      <label>Name</label><input id="rn"><label>HTTP status</label><input id="rs" type="number" min="200" max="599">
       <label>Delay (ms)</label><input id="rd" type="number"><label title="How the mock picks a response for this operation">Dispatch</label><select id="dp"><option value="match">first matching response</option><option value="sequence">round-robin</option><option value="xpath">XPath → name</option><option value="script">JavaScript → name</option></select>
       ${os.dispatch === 'match' ? `<label>Use when</label><select id="mt"><option value="">always</option><option value="contains">request contains text</option><option value="regex">request matches regex</option><option value="element">request has element</option><option value="xpath">XPath equals</option></select><input id="mv" placeholder="value">${resp.matchType === 'xpath' ? '<input id="expected" placeholder="Expected result">' : '<span></span>'}` : ''}
       ${['xpath','script'].includes(os.dispatch) ? `<label>Response name</label><textarea style="grid-column:span 3;height:65px" id="expression" spellcheck="false" placeholder="${os.dispatch === 'script' ? `return xpath('//*:Type') === 'A' ? 'First' : 'Other';` : '//*:ResponseName'}"></textarea><label>Fallback</label><select id="fallback"><option value="">Fault</option>${os.responses.map(x=>`<option>${esc(x.name)}</option>`).join('')}</select><span></span><span></span>` : ''}

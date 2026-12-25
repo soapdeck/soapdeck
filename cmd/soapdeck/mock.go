@@ -66,7 +66,12 @@ func runMock(args []string) int {
 	if e := ws.Env(*envName); e != nil {
 		vars = e.Vars
 	}
-	d, err := wsdl.Load(suite.Substitute(p.Source, vars), nil)
+	client, err := suite.TargetFor(ws, p, &suite.SavedRequest{}).Conn.Client(vars)
+	if err != nil {
+		fmt.Fprintln(stderr, "error: connection profile:", err)
+		return 2
+	}
+	d, err := wsdl.Load(suite.Substitute(p.Source, vars), client)
 	if err != nil {
 		fmt.Fprintln(stderr, "error: load WSDL:", err)
 		return 1
@@ -76,6 +81,7 @@ func runMock(args []string) int {
 		fmt.Fprintln(stderr, "error:", err)
 		return 2
 	}
+	cfg.WSDL = func() (*wsdl.Published, error) { return wsdl.Publish(suite.Substitute(p.Source, vars), client) }
 	if *bind != "" {
 		cfg.Bind = *bind
 	}
