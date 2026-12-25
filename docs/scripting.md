@@ -160,7 +160,7 @@ assert.equal(skus.length, 2);
 
 **`${name}` is not replaced inside scripts.** Placeholders work in request bodies, endpoints and headers; in a script, write `vars.name`. A script that contains `${name}` sees those characters literally, which keeps template strings such as `` `order ${id}` `` working.
 
-**Order of precedence.** When the case starts, variables come from (later wins): the environment, suite variables, the CSV row, then `-var` overrides. Setup scripts, extractions and script steps then change them as the case runs. A script step sees the result of every step before it.
+**Order of precedence.** When the case starts, variables come from (later wins): the environment, suite variables, `-var` overrides, then the CSV row. Setup scripts, extractions and script steps then change them as the case runs. A script step sees the result of every step before it.
 
 Variables changed by a script step are listed under the step in the results as **variables**, and removed ones appear as `(removed)`.
 
@@ -226,7 +226,7 @@ Use `try`/`catch` only around code that may throw for reasons you expect. Catchi
 | `fault` | object or `null` | `null`, or `{ code, reason, detail }` when the response is a SOAP Fault |
 | `header(name)` | function | One header, matched case-insensitively; `null` when missing |
 | `xpath(expr)` | function | The first match of an XPath expression, as text; `""` when nothing matches |
-| `xpathAll(expr)` | function | Every match, as an array of strings; `[]` when nothing matches |
+| `xpathAll(expr)` | function | Every match, as an array of strings; `[]` when nothing matches. An empty element gives `""` |
 | `exists(expr)` | function | `true` when the expression matches anything |
 | `contains(text)` | function | `true` when the body contains `text` |
 

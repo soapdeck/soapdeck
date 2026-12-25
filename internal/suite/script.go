@@ -311,11 +311,12 @@ func xpathExists(doc, expr string) (bool, error) {
 }
 
 func xpathAll(doc, expr string) ([]string, error) {
-	v, err := query.Eval(doc, "string-join(for $x in ("+expr+") return string($x), codepoints-to-string(57344))", "xquery")
+	// the separator comes before every item, so one empty item is not the same as none
+	v, err := query.Eval(doc, "string-join(for $x in ("+expr+") return concat(codepoints-to-string(57344), string($x)), '')", "xquery")
 	if err != nil || v == "" {
 		return []string{}, err
 	}
-	return strings.Split(v, "\ue000"), nil
+	return strings.Split(v, "\ue000")[1:], nil
 }
 
 func responseObject(vm *goja.Runtime, r *soapclient.Response, throw func(error)) goja.Value {

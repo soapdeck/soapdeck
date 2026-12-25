@@ -291,7 +291,9 @@ type sendIn struct {
 	Source       string `json:"source"`
 	SourceReview bool   `json:"sourceReview"`
 	OpKey        string `json:"opKey"`
-	Meta         struct {
+	// SourceConn is the project's connection profile, which its WSDL is loaded with (nil: the request's)
+	SourceConn *suite.Connection `json:"sourceConn"`
+	Meta       struct {
 		ProjectID string `json:"projectId"`
 		RequestID string `json:"requestId"`
 		Name      string `json:"name"`
@@ -302,6 +304,14 @@ type sendIn struct {
 	} `json:"history"`
 }
 
+func (in *sendIn) target() *suite.Target {
+	t := &suite.Target{Source: in.Source, Review: in.SourceReview, OpKey: in.OpKey, Conn: in.SourceConn}
+	if t.Conn == nil {
+		t.Conn = &suite.Connection{TLS: in.Request.TLS, Proxy: in.Request.Proxy}
+	}
+	return t
+}
+
 func (s *Server) validateRequest(w http.ResponseWriter, r *http.Request) {
 	var in sendIn
 	if err := jsonx.Decode(http.MaxBytesReader(w, r.Body, 64<<20), &in); err != nil {
@@ -309,7 +319,7 @@ func (s *Server) validateRequest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	req := suite.ApplyVars(in.Request, in.Vars)
-	if err := suite.ValidateRequest(r.Context(), req, &suite.Target{Source: in.Source, Review: in.SourceReview, OpKey: in.OpKey}, in.Vars, true); err != nil {
+	if err := suite.ValidateRequest(r.Context(), req, in.target(), in.Vars, true); err != nil {
 		jsonErr(w, 422, err.Error())
 		return
 	}
@@ -330,7 +340,7 @@ func (s *Server) send(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Minute)
 	defer cancel()
 	if in.Validate {
-		if err := suite.ValidateRequest(ctx, req, &suite.Target{Source: in.Source, Review: in.SourceReview, OpKey: in.OpKey}, in.Vars, false); err != nil {
+		if err := suite.ValidateRequest(ctx, req, in.target(), in.Vars, false); err != nil {
 			jsonErr(w, 422, err.Error())
 			return
 		}
@@ -351,7 +361,7 @@ func (s *Server) send(w http.ResponseWriter, r *http.Request) {
 	if record {
 		s.addHistory(h, keep)
 	}
-	jsonOut(w, map[string]any{"response": resp, "assertions": suite.EvalAssertionsFor(in.Assertions, resp, in.Vars, &suite.Target{Source: in.Source, Review: in.SourceReview, OpKey: in.OpKey})})
+	jsonOut(w, map[string]any{"response": resp, "assertions": suite.EvalAssertionsFor(in.Assertions, resp, in.Vars, in.target())})
 }
 
 type probeIn struct {

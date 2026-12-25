@@ -58,7 +58,7 @@ Each project can hold test suites: ordered cases made of steps that reuse your s
 - **Duplicate** a request, suite or case with its copy icon.
 - **Data-driven:** paste CSV into a case and it runs once per row, with the columns as variables.
 - **Options:** cases can continue after a failed step or stop. Variables resolve in this order: environment, suite, `-var` override, data row.
-- **CI:** `soapdeck test -project P -suite S [-env E] [-case C] [-var k=v] [-junit report.xml] [-json out.json]`. Exit code 0 means pass, 1 means failures or errors, 2 means a usage error, including an environment that does not exist. Project folders do not include environments, so use `-var` with them. `-workspace` points at a workspace.json (default: the user config dir).
+- **CI:** `soapdeck test -project P -suite S [-env E] [-case C] [-var k=v] [-junit report.xml] [-json out.json]`. Exit code 0 means pass, 1 means failures or errors, 2 means a usage error, including an environment that does not exist and a suite without any step to run. Project folders do not include environments, so use `-var` with them. `-workspace` points at a workspace.json (default: the user config dir).
 
 ## Project files (git) and SoapUI import
 A project can live in a folder you commit to git. Click the folder icon on a project, then **Save to folder**. SoapDeck writes:

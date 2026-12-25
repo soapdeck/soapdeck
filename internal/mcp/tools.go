@@ -911,11 +911,11 @@ func (s *Server) sendRequest(ctx context.Context, a map[string]any) (any, error)
 		}
 	}
 	if r.ValidateBeforeSend {
-		if err := suite.ValidateRequest(ctx, req, suite.TargetFor(p, r), vars, false); err != nil {
+		if err := suite.ValidateRequest(ctx, req, suite.TargetFor(v.ws, p, r), vars, false); err != nil {
 			return nil, err
 		}
 	}
-	return s.do(ctx, v, req, shown, r.Assertions, vars, store.Entry{ProjectID: p.ID, RequestID: r.ID, RequestName: r.Name + " (via MCP)"}, suite.TargetFor(p, r))
+	return s.do(ctx, v, req, shown, r.Assertions, vars, store.Entry{ProjectID: p.ID, RequestID: r.ID, RequestName: r.Name + " (via MCP)"}, suite.TargetFor(v.ws, p, r))
 }
 
 func (s *Server) sendRaw(ctx context.Context, a map[string]any) (any, error) {

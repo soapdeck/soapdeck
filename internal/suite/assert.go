@@ -1,11 +1,17 @@
 package suite
 
 import (
+	"context"
+	"encoding/xml"
 	"errors"
 	"fmt"
+	"io"
+	"math"
 	"net/http"
 	"regexp"
+	"strconv"
 	"strings"
+	"time"
 
 	"github.com/soapdeck/soapdeck/internal/query"
 	"github.com/soapdeck/soapdeck/internal/soapclient"
@@ -48,16 +54,52 @@ type Target struct {
 	OpKey  string // service/port/operation
 	// Binding and Operation stand in for OpKey for imported requests not yet matched to the WSDL
 	Binding, Operation string
-	Client             *http.Client // to fetch a remote WSDL (nil: default)
+	// Conn is how to reach a remote WSDL (nil: a direct connection with the system's trust)
+	Conn *Connection
+}
+
+// Connection is the part of a connection profile that fetching a WSDL needs. ${vars} are substituted.
+type Connection struct {
+	TLS   soapclient.TLSConfig `json:"tls"`
+	Proxy string               `json:"proxy"`
+}
+
+func (t *Target) schema(ctx context.Context, vars map[string]string, fresh bool) (*wsdl.Schema, error) {
+	return wsdl.LoadSchemaWith(Substitute(t.Source, vars), func() (*http.Client, error) {
+		if t.Conn == nil {
+			return nil, nil
+		}
+		r := ApplyVars(soapclient.Request{TLS: t.Conn.TLS, Proxy: t.Conn.Proxy}, vars)
+		c, err := soapclient.HTTPClient(r.TLS, r.Proxy)
+		if err != nil {
+			return nil, err
+		}
+		if deadline, ok := ctx.Deadline(); ok {
+			left := time.Until(deadline)
+			if left <= 0 {
+				return nil, context.DeadlineExceeded
+			}
+			c.Timeout = min(c.Timeout, left)
+		}
+		return c, nil
+	}, fresh)
 }
 
 // ErrSourceReview stops anything but the user from loading an imported WSDL address that uses ${variables}:
 // loading sends their values, which may be passwords, to that address.
 var ErrSourceReview = errors.New("the WSDL address of this imported project uses variables: open SoapDeck and choose Reload WSDL on the project to review it first")
 
-// TargetFor ties a saved request of p to its WSDL operation.
-func TargetFor(p *Project, r *SavedRequest) *Target {
+// TargetFor ties a saved request of p to its WSDL operation. The WSDL is loaded with the project's connection
+// profile, as the interface does, or else with the request's.
+func TargetFor(w *Workspace, p *Project, r *SavedRequest) *Target {
 	t := &Target{Source: p.Source, Review: p.SourceReview, OpKey: r.OpKey}
+	for _, id := range []string{r.ProfileID, p.ProfileID} {
+		for i := range w.Profiles {
+			if id != "" && w.Profiles[i].ID == id {
+				t.Conn = &Connection{TLS: w.Profiles[i].TLS, Proxy: w.Profiles[i].Proxy}
+			}
+		}
+	}
 	if r.OpHint != nil {
 		t.Binding, t.Operation = r.OpHint.Binding, r.OpHint.Operation
 	}
@@ -118,12 +160,15 @@ func EvalAssertionsFor(as []Assertion, resp *soapclient.Response, vars map[strin
 				res.Message = yn(res.Pass, "regex matched", "regex did not match")
 			}
 		case "maxTime":
-			var ms int64
-			fmt.Sscan(a.Value, &ms)
-			res.Pass = resp.DurationMs <= ms
-			res.Message = fmt.Sprintf("took %d ms", resp.DurationMs)
+			ms, err := strconv.ParseFloat(strings.TrimSpace(a.Value), 64)
+			if err != nil || math.IsNaN(ms) {
+				res.Message = fmt.Sprintf("the time limit %q is not a number of milliseconds", a.Value)
+			} else {
+				res.Pass = float64(resp.DurationMs) <= ms
+				res.Message = fmt.Sprintf("took %d ms", resp.DurationMs)
+			}
 		case "element":
-			res.Pass = regexp.MustCompile(`<(\w+:)?` + regexp.QuoteMeta(a.Value) + `[\s>/]`).MatchString(body)
+			res.Pass = hasElement(body, strings.TrimSpace(a.Value))
 			res.Message = yn(res.Pass, "element present", "element missing")
 		case "xpath":
 			res.Pass, res.Message = evalXPath(body, a.Value)
@@ -143,6 +188,31 @@ func EvalAssertionsFor(as []Assertion, resp *soapclient.Response, vars map[strin
 		out = append(out, res)
 	}
 	return out
+}
+
+// hasElement looks for a start tag with this local name, or this prefix:name. Comments, CDATA and attribute values do not
+// count. Where the text stops being XML (an HTML error page), the rest is searched as text.
+func hasElement(body, name string) bool {
+	if name == "" {
+		return false
+	}
+	d := xml.NewDecoder(strings.NewReader(body))
+	d.Strict = false
+	d.CharsetReader = func(_ string, r io.Reader) (io.Reader, error) { return r, nil } // body is text already
+	for {
+		from := d.InputOffset()
+		tok, err := d.RawToken()
+		if err == io.EOF {
+			return false
+		}
+		if err != nil {
+			re, err := regexp.Compile(`<([^\s<>/:!?"'=]+:)?` + regexp.QuoteMeta(name) + `[\s>/]`)
+			return err == nil && re.MatchString(body[from:])
+		}
+		if e, ok := tok.(xml.StartElement); ok && (e.Name.Local == name || e.Name.Space+":"+e.Name.Local == name) {
+			return true
+		}
+	}
 }
 
 func inList(status int, list string) bool {
@@ -174,7 +244,7 @@ func checkSchema(t *Target, body string, vars map[string]string) (bool, string) 
 	if t.Review {
 		return false, ErrSourceReview.Error()
 	}
-	sch, err := wsdl.LoadSchema(Substitute(t.Source, vars), t.Client, false)
+	sch, err := t.schema(context.Background(), vars, false)
 	if err != nil {
 		return false, "could not load the WSDL: " + err.Error()
 	}
