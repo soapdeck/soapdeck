@@ -209,34 +209,69 @@ const visProjects = () => ws.projects.filter(inWs);
 const visEnvs = () => ws.envs.filter(e => !e.workspace || e.workspace === curWs());
 
 // ---------- XML helpers ----------
+// splitXml cuts a document into [kind, start, end] pieces: '<' start tag, '/' end tag, '0' empty element, 'd' CDATA, '!' comment,
+// declaration or processing instruction, 't' text. It returns null when a piece has no end.
+function splitXml(x) {
+  const out = []; let i = 0;
+  const upTo = (from, end) => { const k = x.indexOf(end, from); return k < 0 ? -1 : k + end.length; };
+  while (i < x.length) {
+    let kind = 't', e;
+    if (x[i] !== '<') { e = x.indexOf('<', i); if (e < 0) e = x.length; }
+    else if (x.startsWith('<!--', i)) { kind = '!'; e = upTo(i + 4, '-->'); }
+    else if (x.startsWith('<![CDATA[', i)) { kind = 'd'; e = upTo(i + 9, ']]>'); }
+    else if (x.startsWith('<?', i)) { kind = '!'; e = upTo(i + 2, '?>'); }
+    else if (x.startsWith('<!', i)) { // <!DOCTYPE …>, which can have declarations of its own in [ ]
+      kind = '!'; const a = x.indexOf('[', i); e = upTo(i, '>');
+      if (a >= 0 && a < e) { e = upTo(a, ']'); if (e > 0) e = upTo(e, '>'); }
+    } else {
+      kind = x[i + 1] === '/' ? '/' : '<';
+      for (e = i + 1; e < x.length && x[e] !== '>'; e++) if (x[e] === '"' || x[e] === "'") { e = x.indexOf(x[e], e + 1); if (e < 0) return null; }
+      if (e >= x.length || e === i + 1) return null;
+      if (kind === '<' && x[e - 1] === '/') kind = '0';
+      e++;
+    }
+    if (e < 0) return null;
+    out.push([kind, i, e]); i = e;
+  }
+  return out;
+}
+// prettyXml puts every element on a line of its own. It leaves alone what can be data: an element with text in it (also if the
+// text is only spaces) stays exactly as it is. What is not XML stays as it is too.
 function prettyXml(x) {
   if (!x || !x.trim().startsWith('<')) return x || '';
-  let out = '', ind = 0;
-  const parts = x.replace(/>\s+</g, '><').replace(/(<[^>]+>)/g, '\n$1\n').split('\n').map(s => s.trim()).filter(Boolean);
-  let i = 0;
-  while (i < parts.length) {
-    const t = parts[i];
-    const IND = ST().indent === 'tab' ? '\t' : ' '.repeat(+ST().indent || 2);
-    const pad = IND.repeat(Math.max(ind, 0));
-    if (t.startsWith('<?') || t.startsWith('<!') || /\/>$/.test(t)) { out += pad + t + '\n'; }
-    else if (t.startsWith('</')) { ind--; out += IND.repeat(Math.max(ind, 0)) + t + '\n'; }
-    else if (t.startsWith('<')) {
-      // keep <a>text</a> on one line
-      if (parts[i + 1] && !parts[i + 1].startsWith('<') && parts[i + 2] && parts[i + 2].startsWith('</')) {
-        out += pad + t + parts[i + 1] + parts[i + 2] + '\n'; i += 2;
-      } else { out += pad + t + '\n'; ind++; }
-    } else out += pad + t + '\n';
-    i++;
+  const parts = splitXml(x); if (!parts) return x;
+  const name = ([, a, b]) => /^<\/?([^\s\/>]*)/.exec(x.slice(a, Math.min(b, a + 1000)))[1];
+  const ends = new Map(), keep = new Set(), open = []; // start tag -> its end tag; elements to leave alone
+  for (let i = 0; i < parts.length; i++) {
+    const t = parts[i], top = open[open.length - 1];
+    if (t[0] === '<' || t[0] === '0') {
+      if (top) top.elems = true;
+      if (t[0] === '<') open.push({ i, name: name(t), preserve: /\sxml:space\s*=\s*["']preserve/.test(x.slice(t[1], t[2])) });
+    } else if (t[0] === '/') {
+      if (!top || top.name !== name(t)) return x;
+      open.pop(); ends.set(top.i, i);
+      if (top.text || !top.elems || top.preserve) keep.add(top.i);
+    } else if (top && (t[0] === 'd' || (t[0] === 't' && /\S/.test(x.slice(t[1], t[2]))))) top.text = true;
   }
-  return out.trimEnd();
+  const IND = ST().indent === 'tab' ? '\t' : ' '.repeat(+ST().indent || 2), pads = [''], out = [];
+  const pad = n => { n = Math.min(n, 200); while (pads.length <= n) pads.push(pads[pads.length - 1] + IND); return pads[n]; };
+  let ind = 0;
+  for (let i = 0; i < parts.length; i++) {
+    const [kind, a, b] = parts[i];
+    if (kind === '<' && keep.has(i)) { i = ends.get(i); out.push(pad(ind) + x.slice(a, parts[i][2])); }
+    else if (kind === '<') out.push(pad(ind++) + x.slice(a, b));
+    else if (kind === '/') out.push(pad(--ind) + x.slice(a, b));
+    else if (kind !== 't') out.push(pad(ind) + x.slice(a, b));
+    else { const t = x.slice(a, b).trim(); if (t) out.push(pad(ind) + t); } // in a message that was cut off
+  }
+  return out.join('\n');
 }
-function hl(x) {
-  return esc(x).replace(/(&lt;\?[\s\S]*?\?&gt;)/g, '<span class="t-pi">$1</span>').replace(/(&lt;!--[\s\S]*?--&gt;)/g, '<span class="t-com">$1</span>')
-    .replace(/(&lt;\/?)([\w:.-]+)([\s\S]*?)(\/?&gt;)/g, (m, a, b, c, d) => {
-      if (m.startsWith('&lt;!--')) return m;
-      c = c.replace(/([\w:.-]+)=(&quot;[\s\S]*?&quot;|'[^']*')/g, '<span class="t-attr">$1</span>=<span class="t-val">$2</span>');
-      return `<span class="t-tag">${a}${b}</span>${c}<span class="t-tag">${d}</span>`;
-    }).replace(/\$\{[^}\n<]*\}/g, '<span class="t-var">$&</span>');
+function hl(x) { // a comment or tag without an end runs to the end of the text
+  return esc(x).replace(/&lt;\?[\s\S]*?(?:\?&gt;|$)|&lt;!--[\s\S]*?(?:--&gt;|$)|(&lt;\/?)([\w:.-]+)([\s\S]*?)(\/?&gt;|$)/g, (m, a, b, c, d) => {
+    if (!a) return `<span class="${m.startsWith('&lt;?') ? 't-pi' : 't-com'}">${m}</span>`;
+    c = c.replace(/([\w:.-]+)=(&quot;[\s\S]*?&quot;|'[^']*')/g, '<span class="t-attr">$1</span>=<span class="t-val">$2</span>');
+    return `<span class="t-tag">${a}${b}</span>${c}<span class="t-tag">${d}</span>`;
+  }).replace(/\$\{[^}\n<]*\}/g, '<span class="t-var">$&</span>');
 }
 
 // Fold ranges for pretty-printed XML: every element (or comment) that spans several lines.
@@ -374,24 +409,50 @@ function codeView(text, opt = {}) {
 function xmlEditor(host, value, onInput, highlight = hl) {
   host.innerHTML = '<div class="xed"><pre class="xed-hl" aria-hidden="true"></pre><textarea spellcheck="false" wrap="off" autocomplete="off" autocapitalize="off"></textarea></div>';
   const box = host.firstChild, pre = box.firstChild, ta = box.lastChild;
-  let raf = 0;
+  let raf = 0, win = null; // win: the lines that are highlighted, when the text is too large to do them all
   const paint = () => {
     raf = 0;
-    if (ta.value.length > 4e6) { box.classList.add('plain'); return; } // far too large to highlight
-    box.classList.remove('plain');
-    pre.innerHTML = highlight(ta.value) + '\n';
+    const v = ta.value;
+    win = highlight === hl && v.length > 20000 ? paintWindow(v) : null;
+    if (win) return;
+    if (box.classList.toggle('plain', v.length > 800000)) { pre.textContent = ''; return; } // typing stays quick
+    pre.innerHTML = highlight(v) + '\n';
     pre.scrollTop = ta.scrollTop; pre.scrollLeft = ta.scrollLeft;
   };
-  let idle = 0;
-  const sched = () => {
-    if (ta.value.length > 800000) { // big: show plain text while typing, re-highlight once typing pauses
-      box.classList.add('plain'); clearTimeout(idle); idle = setTimeout(() => { if (!raf) raf = requestAnimationFrame(paint); }, 300); return;
-    }
-    if (!raf) raf = requestAnimationFrame(paint);
+  // paintWindow highlights the lines in view and some around them. Very long lines are shown without colours.
+  const paintWindow = v => {
+    if (!win || win.text !== v) { const starts = [0]; for (let i = v.indexOf('\n'); i >= 0; i = v.indexOf('\n', i + 1)) starts.push(i + 1); win = { text: v, starts }; }
+    const { starts } = win, n = starts.length, cs = getComputedStyle(ta);
+    const top = parseFloat(cs.paddingTop) || 0, left = parseFloat(cs.paddingLeft) || 0;
+    const lh = ta.scrollHeight > ta.clientHeight ? (ta.scrollHeight - top - (parseFloat(cs.paddingBottom) || 0)) / n : parseFloat(cs.lineHeight); // as laid out: rounding adds up
+    let first = Math.max(0, Math.floor(ta.scrollTop / lh) - 40), last = Math.min(n, Math.ceil((ta.scrollTop + ta.clientHeight) / lh) + 40);
+    const need = [first, last]; let from = starts[first]; const to = last < n ? starts[last] - 1 : v.length;
+    if (!(lh > 0) || to - from > 100000) { pre.textContent = ''; box.classList.add('plain'); return { ...win, lh: 0 }; }
+    // a comment or a tag that begins above the first line
+    let before = '';
+    const comment = v.lastIndexOf('<!--', from - 1), tag = v.lastIndexOf('<', from - 1);
+    if (from && comment >= 0) { const e = v.indexOf('-->', comment + 4); if (e < 0 || e + 3 > from) before = '<!--'; }
+    if (from && !before && tag >= 0 && from - tag < 20000 && v.slice(tag, from).indexOf('>') < 0) { while (starts[first] > tag) first--; from = starts[first]; }
+    let html = highlight(before + v.slice(from, to));
+    if (before) html = html.replace('&lt;!--', '');
+    box.classList.remove('plain');
+    pre.scrollTop = pre.scrollLeft = 0;
+    pre.innerHTML = '<div class="xed-win">' + html + '\n</div>';
+    const w = { ...win, lh, need, top: top + first * lh, left }; place(w);
+    return w;
   };
+  const place = w => { pre.firstChild.style.transform = `translate(${w.left - ta.scrollLeft}px, ${w.top - ta.scrollTop}px)`; };
+  const sched = () => { if (!raf) raf = requestAnimationFrame(paint); };
   ta.value = value ?? '';
   ta.addEventListener('input', () => { onInput && onInput(ta.value); sched(); });
-  ta.addEventListener('scroll', () => { pre.scrollTop = ta.scrollTop; pre.scrollLeft = ta.scrollLeft; });
+  ta.addEventListener('scroll', () => {
+    if (!win) { pre.scrollTop = ta.scrollTop; pre.scrollLeft = ta.scrollLeft; return; }
+    if (!win.lh) return sched();
+    place(win);
+    const a = ta.scrollTop / win.lh, b = (ta.scrollTop + ta.clientHeight) / win.lh;
+    if ((a < win.need[0] + 10 && win.need[0] > 0) || (b > win.need[1] - 10 && win.need[1] < win.starts.length)) sched();
+  });
+  new ResizeObserver(() => { if (win) sched(); }).observe(ta);
   ta.addEventListener('keydown', e => { // Tab inserts two spaces instead of leaving the field
     if (e.key !== 'Tab' || e.shiftKey || e.ctrlKey || e.altKey || e.metaKey) return;
     e.preventDefault(); ta.setRangeText('  ', ta.selectionStart, ta.selectionEnd, 'end'); ta.dispatchEvent(new Event('input'));
@@ -780,20 +841,33 @@ function opFor(p, r) {
   const op = port && (port.operations || []).find(x => x.name === on);
   return op ? { s, port, op } : null;
 }
-// Fill a fresh sample with the values of the current body, matched by element path (like SoapUI's "keep existing values").
+// Fill a fresh sample with the values of the current body, element by element (like SoapUI's "keep existing values"). The
+// sample has one of each repeated element; the body can have more.
 function mergeValues(sample, current) {
-  const P = new DOMParser();
+  const P = new DOMParser(), XSI = 'http://www.w3.org/2001/XMLSchema-instance';
   const sd = P.parseFromString(sample, 'application/xml'), cd = P.parseFromString(current, 'application/xml');
   if (sd.getElementsByTagName('parsererror').length || cd.getElementsByTagName('parsererror').length) return null;
-  const key = el => { const parts = []; for (let e = el; e && e.nodeType === 1; e = e.parentElement) { let i = 0; for (let x = e.previousElementSibling; x; x = x.previousElementSibling) if (x.localName === e.localName) i++; parts.unshift(e.localName + '[' + i + ']'); } return parts.join('/'); };
-  const cur = new Map(); for (const e of cd.getElementsByTagName('*')) cur.set(key(e), e);
   let kept = 0;
-  for (const e of [...sd.getElementsByTagName('*')]) {
-    const o = cur.get(key(e)); if (!o) continue;
-    for (const at of o.attributes) if (!at.name.startsWith('xmlns') && e.hasAttribute(at.name)) e.setAttribute(at.name, at.value);
-    if (e.localName === 'Header' && !e.children.length && o.children.length) { for (const c of [...o.childNodes]) e.appendChild(sd.importNode(c, true)); kept++; continue; }
-    if (!e.children.length && !o.children.length && e.textContent !== o.textContent) { e.textContent = o.textContent; kept++; }
-  }
+  const byName = e => { const m = new Map(); for (const c of e.children) m.set(c.localName, [...(m.get(c.localName) || []), c]); return m; };
+  const merge = (e, o) => {
+    for (const at of o.attributes) {
+      if (at.namespaceURI === XSI) e.setAttributeNS(XSI, at.name, at.value); // xsi:nil and xsi:type
+      else if (!at.name.startsWith('xmlns') && e.hasAttribute(at.name)) e.setAttribute(at.name, at.value);
+    }
+    if (!e.children.length) {
+      if (o.children.length) { e.textContent = ''; for (const c of o.childNodes) e.appendChild(sd.importNode(c, true)); kept++; } // a header, or deeper than the sample goes
+      else if (e.textContent !== o.textContent) { e.textContent = o.textContent; kept++; }
+      return;
+    }
+    if (o.getAttributeNS(XSI, 'nil') === 'true') { e.textContent = ''; return; }
+    const have = byName(o);
+    for (const [name, slots] of byName(e)) {
+      const values = have.get(name) || [], more = values.slice(slots.length).map(() => slots[slots.length - 1].cloneNode(true));
+      slots[slots.length - 1].after(...more);
+      [...slots, ...more].forEach((slot, i) => { if (values[i]) merge(slot, values[i]); });
+    }
+  };
+  if (sd.documentElement.localName === cd.documentElement.localName) merge(sd.documentElement, cd.documentElement);
   return { xml: prettyXml(new XMLSerializer().serializeToString(sd)), kept };
 }
 function resetBody(p, r, { op }, apply) {
