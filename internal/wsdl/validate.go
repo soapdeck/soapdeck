@@ -7,6 +7,7 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/soapdeck/soapdeck/internal/xmldom"
 )
@@ -14,15 +15,21 @@ import (
 const nsXSI = "http://www.w3.org/2001/XMLSchema-instance"
 
 // Schema keeps a loaded WSDL's schemas so messages can be checked against them (SoapUI's "Schema Compliance").
-type Schema struct{ l *loader }
+type Schema struct {
+	l       *loader
+	seen    *Seen
+	checked time.Time // when seen was last compared with the disk
+}
 
 var (
 	schemaMu    sync.Mutex
 	schemaCache = map[string]*Schema{}
+	// a load test checks thousands of replies per second: the disk is not asked for each of them
+	schemaCheckEvery = 2 * time.Second
 )
 
 // LoadSchema loads a WSDL for validation. Results are cached by source, so a suite that validates every step
-// loads each WSDL once; pass fresh=true to reload (after the WSDL changed).
+// loads each WSDL once. Changed local files are noticed; pass fresh=true to reload one from a server.
 func LoadSchema(source string, client *http.Client, fresh bool) (*Schema, error) {
 	return LoadSchemaWith(source, func() (*http.Client, error) { return client, nil }, fresh)
 }
@@ -32,7 +39,13 @@ func LoadSchemaWith(source string, connect func() (*http.Client, error), fresh b
 	schemaMu.Lock()
 	defer schemaMu.Unlock()
 	if s := schemaCache[source]; s != nil && !fresh {
-		return s, nil
+		if time.Since(s.checked) < schemaCheckEvery {
+			return s, nil
+		}
+		if !s.seen.Stale(0) {
+			s.checked = time.Now()
+			return s, nil
+		}
 	}
 	client, err := connect()
 	if err != nil {
@@ -54,7 +67,7 @@ func LoadSchemaWith(source string, connect func() (*http.Client, error), fresh b
 	if err != nil {
 		return nil, err
 	}
-	s := &Schema{l: l}
+	s := &Schema{l: l, seen: See(l.docs), checked: time.Now()}
 	schemaCache[source] = s
 	return s, nil
 }
@@ -64,6 +77,15 @@ func ForgetSchema(source string) {
 	schemaMu.Lock()
 	defer schemaMu.Unlock()
 	delete(schemaCache, source)
+}
+
+// ForgetSchemaAfter does so when it was read from a server longer ago than maxAge.
+func ForgetSchemaAfter(source string, maxAge time.Duration) {
+	schemaMu.Lock()
+	defer schemaMu.Unlock()
+	if s := schemaCache[source]; s != nil && s.seen.Stale(maxAge) {
+		delete(schemaCache, source)
+	}
 }
 
 // Validate checks a SOAP response envelope against the output message of binding/operation (input

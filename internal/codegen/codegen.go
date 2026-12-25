@@ -6,6 +6,7 @@ package codegen
 import (
 	"fmt"
 	"net/url"
+	"regexp"
 	"sort"
 	"strings"
 	"unicode"
@@ -91,12 +92,33 @@ func (p *prep) secret(v, env string) secret {
 	return secret{val: v, env: env}
 }
 
+var templateVar = regexp.MustCompile(`\$\{[^}]*\}`)
+
+// parseTemplate parses an address that may hold ${variables}, which are not valid in every part of one. Each is replaced
+// by a number (a port must be one), or by a word where the address starts with it. restore puts them back.
+func parseTemplate(s string) (u *url.URL, restore func(string) string, err error) {
+	back, mark := []string{}, "90734"
+	for strings.Contains(s, mark) {
+		mark += "1"
+	}
+	plain := templateVar.ReplaceAllStringFunc(s, func(v string) string {
+		stand := fmt.Sprintf("%s%04d", mark, len(back))
+		if len(back) == 0 && strings.HasPrefix(s, v+"://") {
+			stand = "v" + stand
+		}
+		back = append(back, stand, v)
+		return stand
+	})
+	u, err = url.Parse(plain)
+	return u, strings.NewReplacer(back...).Replace, err
+}
+
 func newPrep(in Input) (*prep, error) {
 	if !in.InlineSecrets {
 		for _, field := range []*string{&in.Request.Endpoint, &in.Request.Proxy, &in.WSDL} {
-			if u, err := url.Parse(*field); err == nil && u.User != nil {
+			if u, restore, err := parseTemplate(*field); err == nil && u.User != nil {
 				u.User = nil
-				*field = u.String()
+				*field = restore(u.String())
 			}
 		}
 	}
@@ -108,8 +130,11 @@ func newPrep(in Input) (*prep, error) {
 	if p.proxy == "none" {
 		p.proxy = ""
 	}
-	if _, err := url.Parse(p.url); err != nil || p.url == "" || strings.HasPrefix(strings.TrimSpace(p.url), "-") { // a dash would make it an option to curl
+	if _, _, err := parseTemplate(p.url); err != nil || p.url == "" || strings.HasPrefix(strings.TrimSpace(p.url), "-") { // a dash would make it an option to curl
 		return nil, fmt.Errorf("the request needs an http(s) endpoint")
+	}
+	if v := templateVar.FindString(p.url); v != "" {
+		p.note("The address holds a variable (%s): put its value in before running the code.", v)
 	}
 	sec := r.Security
 	if sec.Reliable {

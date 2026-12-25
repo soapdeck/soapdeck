@@ -76,6 +76,7 @@ type Options struct {
 	CaseID         string // run a single case (id or name); empty = all enabled cases
 	Emit           func(Event)
 	CheckEndpoint  func(string) error
+	Clients        *soapclient.Clients // connections to reuse; nil: new ones for every request
 }
 
 func clip(s string) string {
@@ -133,7 +134,7 @@ func Run(ctx context.Context, ws *Workspace, projectID, suiteID string, opt Opti
 			}
 			vars := Merge(envVars, suiteVars, opt.Vars, row)
 			vars["_case"], vars["_iteration"] = c.Name, fmt.Sprint(iter)
-			flow := &caseFlow{suite: su, active: map[*Case]bool{}, remaining: 10000, check: opt.CheckEndpoint, requestTimeout: opt.RequestTimeout}
+			flow := &caseFlow{suite: su, active: map[*Case]bool{}, remaining: 10000, check: opt.CheckEndpoint, clients: opt.Clients, requestTimeout: opt.RequestTimeout}
 			cr := flow.runCase(ctx, ws, p, c, iter, row, vars, emit)
 			res.Cases = append(res.Cases, cr)
 			if ctx.Err() != nil {
@@ -385,6 +386,13 @@ func (flow *caseFlow) runStep(ctx context.Context, ws *Workspace, p *Project, st
 		}
 	}
 	req.Jar = flow.jar
+	if flow.clients != nil {
+		var err error
+		if req.Client, err = flow.clients.For(req); err != nil {
+			sr.Status, sr.Error = "error", err.Error()
+			return sr
+		}
+	}
 	resp, err := soapclient.Send(ctx, req)
 	if err != nil {
 		sr.Status, sr.Error = "error", err.Error()

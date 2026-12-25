@@ -19,7 +19,6 @@ import (
 	"sync"
 
 	"github.com/soapdeck/soapdeck/internal/store"
-	"github.com/soapdeck/soapdeck/internal/wsdl"
 )
 
 // Config says where the projects come from and what the agent may do.
@@ -36,12 +35,12 @@ type Server struct {
 	db  *store.DB
 
 	mu   sync.Mutex
-	defs map[string]*wsdl.Definitions // WSDL source + profile -> loaded definitions
+	defs map[string]loadedWSDL // WSDL source + profile -> loaded definitions
 }
 
 // New opens the data folder's database, if any.
 func New(cfg Config) (*Server, error) {
-	s := &Server{cfg: cfg, defs: map[string]*wsdl.Definitions{}}
+	s := &Server{cfg: cfg, defs: map[string]loadedWSDL{}}
 	if cfg.DataDir != "" {
 		if err := os.MkdirAll(cfg.DataDir, 0o700); err != nil {
 			return nil, err
@@ -102,11 +101,34 @@ func (s *Server) Serve(ctx context.Context, r io.Reader, w io.Writer) error {
 		defer wmu.Unlock()
 		_ = enc.Encode(v) // Encode ends each message with a newline
 	}
+	// a read from stdin cannot be interrupted, so it has its own goroutine and Ctrl+C does not wait for it
+	type input struct {
+		line []byte
+		err  error
+	}
+	lines := make(chan input)
+	go func() {
+		for {
+			line, err := br.ReadBytes('\n')
+			select {
+			case lines <- input{line, err}:
+			case <-ctx.Done():
+				return
+			}
+			if err != nil {
+				return
+			}
+		}
+	}()
 	for {
-		if ctx.Err() != nil {
+		var line []byte
+		var err error
+		select {
+		case in := <-lines:
+			line, err = in.line, in.err
+		case <-ctx.Done():
 			return ctx.Err()
 		}
-		line, err := br.ReadBytes('\n')
 		if len(bytes.TrimSpace(line)) > 0 {
 			line = bytes.TrimSpace(line)
 			if line[0] == '[' { // batch (older protocol versions)
