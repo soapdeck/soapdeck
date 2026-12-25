@@ -55,16 +55,7 @@ func LoadSchemaWith(source string, connect func() (*http.Client, error), fresh b
 		defer client.CloseIdleConnections()
 	}
 	l := newLoader(client)
-	src := strings.TrimSpace(source)
-	if strings.HasPrefix(src, "<") {
-		var root *xmldom.Node
-		if root, err = xmldom.Parse(strings.NewReader(src)); err == nil {
-			err = l.addRoot(root, "")
-		}
-	} else {
-		err = l.loadDoc(src, true)
-	}
-	if err != nil {
+	if err = l.load(source); err != nil {
 		return nil, err
 	}
 	s := &Schema{l: l, seen: See(l.docs), checked: time.Now()}
@@ -133,35 +124,11 @@ func (s *Schema) Validate(binding, operation, envelope string, request bool) ([]
 		return nil, fmt.Errorf("no %s message for operation %s", dirName, operation)
 	}
 
-	var bodyNS string
-	var bodyParts map[string]bool
-	headerBound := map[string]bool{}
-	if dir != nil {
-		for _, c := range dir.Children {
-			switch c.Local {
-			case "body":
-				if c.Attr("use") == "encoded" {
-					return nil, fmt.Errorf("operation %s uses SOAP encoding (rpc/encoded): schema compliance only covers literal messages", operation)
-				}
-				bodyNS = c.Attr("namespace")
-				if ps := c.Attr("parts"); ps != "" {
-					bodyParts = map[string]bool{}
-					for _, x := range strings.Fields(ps) {
-						bodyParts[x] = true
-					}
-				}
-			case "header":
-				headerBound[c.Attr("part")] = true
-			}
-		}
+	bound := s.l.bindingOf(dir, msg)
+	if bound.use == "encoded" {
+		return nil, fmt.Errorf("operation %s uses SOAP encoding (rpc/encoded): schema compliance only covers literal messages", operation)
 	}
-	var parts []*xmldom.Node
-	for _, pn := range msg.Elems("part") {
-		if (bodyParts != nil && !bodyParts[pn.Attr("name")]) || (bodyParts == nil && headerBound[pn.Attr("name")]) {
-			continue
-		}
-		parts = append(parts, pn)
-	}
+	bodyNS, parts := bound.ns, bound.parts
 
 	v := &validator{l: s.l, depth: map[string]int{}}
 	kids := body.Children

@@ -2026,6 +2026,20 @@ function profileOptions(sel) { return '<option value="">(none — system trust, 
 // ---- WSDL upload: files are stored in the app's data folder so relative imports keep working ----
 const WSDL_EXT = /\.(wsdl|xsd|xml|dtd|xsl|xslt)$/i;
 function readB64(file) { return new Promise((res, rej) => { const r = new FileReader(); r.onload = () => res(String(r.result).split(',')[1] || ''); r.onerror = () => rej(r.error); r.readAsDataURL(file); }); }
+// The name of a file's first element, without its prefix. Comments of any length can stand before it.
+async function rootName(file) {
+  for (let n = 12000; ; n *= 8) {
+    const start = new Uint8Array(await file.slice(0, n).arrayBuffer());
+    let t = new TextDecoder(start[0] === 0xff || start[1] === 0 ? 'utf-16le' : start[0] === 0xfe || start[0] === 0 ? 'utf-16be' : 'utf-8').decode(start); // the names searched for are ASCII
+    for (let end; (end = /^\s*<(\?|!--|!)/.exec(t));) { // <?xml …?>, comments and a DOCTYPE
+      const close = { '?': '?>', '!--': '-->', '!': '>' }[end[1]], at = t.indexOf(close, end[0].length);
+      if (at < 0) { t = ''; break; }
+      t = t.slice(at + close.length);
+    }
+    const m = /^\s*<(?:[^\s:<>\/]+:)?([^\s:<>\/]+)[\s\/>]/.exec(t);
+    if (m || n >= file.size) return m ? m[1] : '';
+  }
+}
 async function uploadWsdlFiles(files, c) {
   const list = [...files].filter(f => WSDL_EXT.test(f.name));
   const note = $('#upnote', c), sel = $('#mainsel', c);
@@ -2038,11 +2052,7 @@ async function uploadWsdlFiles(files, c) {
     for (const f of list) payload.push({ name: f.webkitRelativePath || f.name, base64: await readB64(f), head: '' });
     // which file is the WSDL? look at the start of each document for a definitions/description root
     const mains = [];
-    for (let i = 0; i < list.length; i++) {
-      const start = new Uint8Array(await list[i].slice(0, 12000).arrayBuffer());
-      const head = new TextDecoder(start[0] === 0xff || start[1] === 0 ? 'utf-16le' : start[0] === 0xfe || start[0] === 0 ? 'utf-16be' : 'utf-8').decode(start); // the names searched for are ASCII
-      if (/<([\w.-]+:)?(definitions|description)[\s>]/.test(head.replace(/<\?xml[^>]*\?>|<!--[\s\S]*?-->/g, ''))) mains.push(i);
-    }
+    for (let i = 0; i < list.length; i++) if (/^(definitions|description)$/.test(await rootName(list[i]))) mains.push(i);
     const r = await api('upload', { body: { files: payload.map(({ name, base64 }) => ({ name, base64 })) } });
     const paths = mains.map(i => ({ name: payload[i].name, path: r.paths[payload[i].name] }));
     if (!paths.length) { note.textContent = `Uploaded ${list.length} file(s), but none is a WSDL document (no <definitions>/<description> root)`; return; }

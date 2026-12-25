@@ -15,7 +15,13 @@ type gen struct {
 	prefixes map[string]string // ns -> prefix
 	order    []string
 	stack    map[string]int
+	open     map[*xmldom.Node]bool // types without a name that are being written
+	elems    int                   // elements written so far
+	short    bool                  // and some were left out
 }
+
+// maxElems is where a sample stops growing: a small type that contains itself in several places would give megabytes.
+const maxElems = 3000
 
 func (g *gen) pfx(ns string) string {
 	if ns == "" {
@@ -51,6 +57,9 @@ func (g *gen) envelope(ver, header, body string) string {
 		sb.WriteString("  <soapenv:Header/>\n")
 	} else {
 		sb.WriteString("  <soapenv:Header>\n" + header + "  </soapenv:Header>\n")
+	}
+	if g.short {
+		sb.WriteString("  <!--This sample is shortened: the whole message would be very long-->\n")
 	}
 	sb.WriteString("  <soapenv:Body>\n" + body + "  </soapenv:Body>\n")
 	sb.WriteString("</soapenv:Envelope>")
@@ -147,6 +156,13 @@ func (g *gen) elem(sb *strings.Builder, e elemSpec, ind int) {
 	if e.min == 0 && e.hasType && g.l.ctypes[e.typ] != nil && g.stack[e.typ.ns+"|"+e.typ.local] >= 1 {
 		return // optional recursive element: leave it out rather than emit an invalid empty one
 	}
+	if e.min == 0 && e.ict != nil && g.open[e.ict] {
+		return
+	}
+	if g.elems++; g.elems > maxElems {
+		g.short = true
+		return
+	}
 	pad := strings.Repeat("  ", ind)
 	repeats := e.max == "unbounded" || atoiDefault(e.max, 1) > 1
 	if e.min == 0 && !repeats {
@@ -177,6 +193,14 @@ func (g *gen) elem(sb *strings.Builder, e elemSpec, ind int) {
 func (g *gen) content(e elemSpec, ind int) (attrs, inner, text string) {
 	switch {
 	case e.ict != nil:
+		if g.open[e.ict] {
+			return "", "", ""
+		}
+		if g.open == nil {
+			g.open = map[*xmldom.Node]bool{}
+		}
+		g.open[e.ict] = true
+		defer delete(g.open, e.ict)
 		return g.complexContent(e.ict, e.sch, ind)
 	case e.ist != nil:
 		return "", "", esc(g.simpleSample(e.ist, e.sch, 0))
