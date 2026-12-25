@@ -3,25 +3,15 @@ package soapclient
 import (
 	"errors"
 	"net/http"
-	"net/url"
-	"strings"
 	"time"
 )
 
 // HTTPClient is a plain HTTP client with a connection profile's TLS settings and proxy, for fetching WSDLs
 // and probing. proxy: "" = from the environment, "none" = direct, else a proxy URL.
 func HTTPClient(t TLSConfig, proxy string) (*http.Client, error) {
-	tr := &http.Transport{Proxy: http.ProxyFromEnvironment, TLSHandshakeTimeout: 30 * time.Second}
-	switch strings.TrimSpace(proxy) {
-	case "":
-	case "none":
-		tr.Proxy = nil
-	default:
-		pu, err := url.Parse(proxy)
-		if err != nil {
-			return nil, err
-		}
-		tr.Proxy = http.ProxyURL(pu)
+	tr := &http.Transport{TLSHandshakeTimeout: 30 * time.Second}
+	if err := setProxy(tr, proxy); err != nil {
+		return nil, err
 	}
 	if !t.IsZero() {
 		c, err := t.Build()

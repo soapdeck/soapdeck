@@ -110,6 +110,10 @@ func (m *recorder) start(target string, db *store.DB) error {
 			p.Out.Host = u.Host
 			p.Out.Header.Del("Accept-Encoding")
 			p.Out.Header.Del("X-SoapDeck-Token")
+			if v := p.Out.Header.Values("SOAPAction"); len(v) > 0 { // under the name that SOAP 1.1 gives it
+				p.Out.Header.Del("SOAPAction")
+				p.Out.Header["SOAPAction"] = v
+			}
 		},
 			ModifyResponse: func(res *http.Response) error {
 				e.Status = res.StatusCode

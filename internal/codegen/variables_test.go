@@ -36,14 +36,16 @@ func TestAddressesWithVariables(t *testing.T) {
 // A login inside an address is left out of the code, also when the rest holds a variable.
 func TestLoginInAnAddressWithVariablesIsLeftOut(t *testing.T) {
 	for _, l := range Langs {
-		in := Input{Lang: l.ID, WSDL: "https://ann:hidden-pw@${host}/svc?wsdl", Service: "S", Port: "P", Operation: "O",
-			Request: soapclient.Request{Endpoint: "https://ann:hidden-pw@${host}:${port}/svc", Proxy: "http://ann:hidden-pw@${proxy}:8080", SOAPVersion: "1.1", Body: "<a/>"}}
-		out, err := Generate(in)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if strings.Contains(out.Code, "hidden-pw") || strings.Contains(out.Code, "ann") {
-			t.Errorf("%s:\n%s", l.ID, out.Code)
+		for _, proxy := range []string{"http://ann:hidden-pw@${proxy}:8080", "ann:hidden-pw@${proxy}:8080", "ann:hidden-pw@proxy:8080"} {
+			in := Input{Lang: l.ID, WSDL: "https://ann:hidden-pw@${host}/svc?wsdl", Service: "S", Port: "P", Operation: "O",
+				Request: soapclient.Request{Endpoint: "https://ann:hidden-pw@${host}:${port}/svc", Proxy: proxy, SOAPVersion: "1.1", Body: "<a/>"}}
+			out, err := Generate(in)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if strings.Contains(out.Code, "hidden-pw") || strings.Contains(out.Code, "ann") {
+				t.Errorf("%s with the proxy %s:\n%s", l.ID, proxy, out.Code)
+			}
 		}
 	}
 }

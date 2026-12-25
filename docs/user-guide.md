@@ -114,7 +114,7 @@ Each section shows a one-line summary while closed, so you can see the whole pro
 |---|---|
 | **Client certificate (mTLS)** | The service wants a client certificate. Choose a `.p12`/`.pfx` file and its password, or a PEM certificate and key. **Paste PEM text or use file paths** covers the other ways to supply them. |
 | **Server trust** | The service's certificate comes from a private or government CA and you get "unknown authority". Add the CA certificate here. |
-| **Proxy and timeout** | Leave the proxy empty for the system proxy, enter `none` for a direct connection, or give a proxy URL. |
+| **Proxy and timeout** | Leave the proxy empty for the system proxy, enter `none` for a direct connection, or give its address, such as `proxy.example.com:3128` or `socks5://localhost:1080`. |
 | **TLS options** | You need a minimum TLS version, a different SNI name or HTTP/2. HTTP/2 is off by default because SOAP servers usually expect HTTP/1.1. |
 
 Enter the service URL under **Test against** and click **Test connection**. The test shows the server's certificate chain, whether it is trusted and whether the server asked for a client certificate, with a fix for the most common problems.
@@ -134,7 +134,7 @@ A service can want both a client certificate on the connection and a signature o
 
 ## Headers and request options
 
-The **Headers** tab adds HTTP headers to the request. `Content-Type` and `SOAPAction` are set from the SOAP version and operation, so you only add what the service needs on top.
+The **Headers** tab adds HTTP headers to the request. `Content-Type` and `SOAPAction` are set from the SOAP version and operation, so you only add what the service needs on top. A `Host` header of your own is sent instead of the one from the address, which helps when you test a server behind a load balancer. Replies may be compressed with gzip or deflate, and can be up to 64 MB.
 
 ![Headers tab with one custom header and the collapsed request options](screenshots/headers.png)
 

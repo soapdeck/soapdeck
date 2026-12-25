@@ -95,12 +95,14 @@ func pickAlgs(name string, pub crypto.PublicKey) (algs, error) {
 	switch name {
 	case "sha1":
 		a = algs{crypto.SHA1, "http://www.w3.org/2000/09/xmldsig#sha1", ""}
+	case "sha384":
+		a = algs{crypto.SHA384, "http://www.w3.org/2001/04/xmldsig-more#sha384", ""}
 	case "sha512":
 		a = algs{crypto.SHA512, "http://www.w3.org/2001/04/xmlenc#sha512", ""}
 	default:
 		a = algs{crypto.SHA256, "http://www.w3.org/2001/04/xmlenc#sha256", ""}
 	}
-	suffix := map[crypto.Hash]string{crypto.SHA1: "sha1", crypto.SHA256: "sha256", crypto.SHA512: "sha512"}[a.hash]
+	suffix := map[crypto.Hash]string{crypto.SHA1: "sha1", crypto.SHA256: "sha256", crypto.SHA384: "sha384", crypto.SHA512: "sha512"}[a.hash]
 	switch pub.(type) {
 	case *rsa.PublicKey:
 		if a.hash == crypto.SHA1 {
@@ -120,6 +122,9 @@ func hashBytes(h crypto.Hash, b []byte) []byte {
 	switch h {
 	case crypto.SHA1:
 		s := sha1.Sum(b)
+		return s[:]
+	case crypto.SHA384:
+		s := sha512.Sum384(b)
 		return s[:]
 	case crypto.SHA512:
 		s := sha512.Sum512(b)
@@ -146,6 +151,72 @@ var excC14n = dsig.MakeC14N10ExclusiveCanonicalizerWithPrefixList("")
 // The canonicalizer rewrites its input, so it runs on a detached copy that carries the in-scope namespaces.
 func c14nOf(el *etree.Element) ([]byte, error) { return c14nWith(excC14n, el) }
 
+// newDocument writes line breaks in the text as references, as in the canonical form that is signed: a reader turns a bare
+// carriage return into a line feed.
+func newDocument() *etree.Document {
+	doc := etree.NewDocument()
+	doc.WriteSettings.CanonicalText, doc.WriteSettings.CanonicalAttrVal = true, true
+	return doc
+}
+
+// wsuPrefix returns a prefix for the wsu namespace on el, and declares one if needed.
+func wsuPrefix(el *etree.Element) string {
+	used := map[string]string{}
+	for e := el; e != nil; e = e.Parent() {
+		for _, a := range e.Attr {
+			if _, inner := used[a.Key]; a.Space == "xmlns" && !inner {
+				used[a.Key] = a.Value
+			}
+		}
+	}
+	name := "wsu"
+	for n := 2; used[name] != "" && used[name] != nsWSU; n++ {
+		name = fmt.Sprintf("wsu%d", n)
+	}
+	for _, a := range el.Attr { // a declaration on the element itself keeps it readable on its own
+		if a.Space == "xmlns" && a.Value == nsWSU {
+			return a.Key
+		}
+	}
+	el.CreateAttr("xmlns:"+name, nsWSU)
+	return name
+}
+
+// wsuID is the full name of the element's wsu:Id attribute; "" without one.
+func wsuID(el *etree.Element) string {
+	for i := range el.Attr {
+		if a := &el.Attr[i]; a.Key == "Id" && a.Space != "" && a.NamespaceURI() == nsWSU {
+			return a.FullKey()
+		}
+	}
+	return ""
+}
+
+// idsIn counts the elements for each Id in the message.
+func idsIn(root *etree.Element) map[string]int {
+	out := map[string]int{}
+	var walk func(*etree.Element)
+	walk = func(e *etree.Element) {
+		for _, id := range idsOf(e) {
+			out[id]++
+		}
+		for _, c := range e.ChildElements() {
+			walk(c)
+		}
+	}
+	walk(root)
+	return out
+}
+
+func freeID(taken map[string]int, kind string) string {
+	for n := 1; ; n++ {
+		if id := fmt.Sprintf("%s-%d", kind, n); taken[id] == 0 {
+			taken[id]++
+			return id
+		}
+	}
+}
+
 // SignEnvelope adds a WS-Security XML Signature (exclusive c14n) over the selected parts of the envelope.
 // It must run after every other modification of the message.
 func SignEnvelope(env string, s Security, tlsID TLSConfig) (string, error) {
@@ -165,7 +236,7 @@ func SignEnvelope(env string, s Security, tlsID TLSConfig) (string, error) {
 		return "", err
 	}
 
-	doc := etree.NewDocument()
+	doc := newDocument()
 	doc.WriteSettings.CanonicalEndTags = false
 	if err := doc.ReadFromString(env); err != nil {
 		return "", fmt.Errorf("sign: envelope is not well-formed XML: %w", err)
@@ -195,16 +266,7 @@ func SignEnvelope(env string, s Security, tlsID TLSConfig) (string, error) {
 	if sec == nil {
 		return "", fmt.Errorf("sign: no wsse:Security header to attach the signature to")
 	}
-	wsse, wsuP := sec.Space, ""
-	for _, a := range sec.Attr {
-		if a.Space == "xmlns" && a.Value == nsWSU {
-			wsuP = a.Key
-		}
-	}
-	if wsuP == "" {
-		wsuP = "wsu"
-		sec.CreateAttr("xmlns:wsu", nsWSU)
-	}
+	wsse, wsuP := sec.Space, wsuPrefix(sec)
 	q := func(prefix, local string) string {
 		if prefix == "" {
 			return local
@@ -218,33 +280,31 @@ func SignEnvelope(env string, s Security, tlsID TLSConfig) (string, error) {
 		id string
 	}
 	var targets []target
-	n := 0
-	add := func(el *etree.Element, outsideSecurity bool) {
-		id := ""
-		if a := el.SelectAttr(wsuP + ":Id"); a != nil {
-			id = a.Value
-		} else {
-			n++
-			id = fmt.Sprintf("id-%d", n)
-			if outsideSecurity {
-				el.CreateAttr("xmlns:"+wsuP, nsWSU)
+	taken := idsIn(root) // the message may be one that was sent before
+	add := func(el *etree.Element) {
+		for i := range el.Attr {
+			if a := &el.Attr[i]; a.Key == "Id" && a.Space != "" && a.NamespaceURI() == nsWSU && a.Value != "" && taken[a.Value] == 1 {
+				targets = append(targets, target{el, a.Value})
+				return
 			}
-			el.CreateAttr(wsuP+":Id", id)
 		}
+		el.RemoveAttr(wsuID(el))
+		id := freeID(taken, "id")
+		el.CreateAttr(wsuPrefix(el)+":Id", id)
 		targets = append(targets, target{el, id})
 	}
 	if s.SignBody {
-		add(body, true)
+		add(body)
 	}
 	for _, c := range sec.ChildElements() {
 		if c.Tag == "Timestamp" && s.SignTimestamp {
-			add(c, false)
+			add(c)
 		}
 	}
 	if s.SignAddressing {
 		for _, c := range header.ChildElements() {
 			if c.NamespaceURI() == nsWSA || c.NamespaceURI() == nsWSA2004 {
-				add(c, true)
+				add(c)
 			}
 		}
 	}
@@ -257,8 +317,9 @@ func SignEnvelope(env string, s Security, tlsID TLSConfig) (string, error) {
 	if keyRef == "" {
 		keyRef = "bst"
 	}
-	bstID := "X509-1"
+	bstID := ""
 	if keyRef == "bst" {
+		bstID = freeID(taken, "X509")
 		addBST(sec, wsse, wsuP, cert, bstID)
 	}
 

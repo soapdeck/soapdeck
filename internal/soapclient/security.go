@@ -36,7 +36,7 @@ type Security struct {
 	SignCertPEM     string `json:"signCertPem,omitempty"`
 	SignKeyPEM      string `json:"signKeyPem,omitempty"`
 	SignKeyPassword string `json:"signKeyPassword,omitempty"` // for an encrypted PEM private key
-	DigestAlg       string `json:"digestAlg,omitempty"`       // sha256 (default) | sha1 | sha512
+	DigestAlg       string `json:"digestAlg,omitempty"`       // sha256 (default) | sha1 | sha384 | sha512
 	KeyRef          string `json:"keyRef,omitempty"`          // bst (default) | issuerSerial | ski | thumbprint
 
 	// XML Encryption (recipient certificate encrypts a random AES key; the key is sent as EncryptedKey)

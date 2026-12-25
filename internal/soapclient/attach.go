@@ -3,6 +3,7 @@ package soapclient
 import (
 	"bytes"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
 	"fmt"
@@ -37,15 +38,36 @@ type PartInfo struct {
 	Root        bool   `json:"root,omitempty"`
 	Data        string `json:"data,omitempty"` // base64, only for received attachments up to 8 MB
 	XOP         bool   `json:"xop,omitempty"`  // referenced by an xop:Include in the root part
+	large       []byte // the data when Data leaves it out: a signature covers it too
 }
 
+// cid returns the Content-ID of the part. Names with other characters than a Content-ID may have get one of their own, with a
+// part of their hash, so that two similar names stay different.
 func (a Attachment) cid() string {
 	id := strings.Trim(a.ContentID, "<> ")
 	if id == "" {
 		id = a.Name + "@soapdeck.org"
 	}
+	if plain := reNotID.ReplaceAllString(id, "_"); plain != id {
+		name, host, ok := strings.Cut(plain, "@")
+		if !ok {
+			host = "soapdeck.org"
+		}
+		sum := sha256.Sum256([]byte(id))
+		return name + "-" + hex.EncodeToString(sum[:4]) + "@" + host
+	}
 	return id
 }
+
+var reNotID = regexp.MustCompile("[^A-Za-z0-9!#$%&'*+/=?^_`{|}~.@:-]")
+
+// cidURL is the link to a part (RFC 2392).
+func cidURL(id string) string {
+	return "cid:" + strings.NewReplacer("/", "%2F", "'", "%27", "&", "%26").Replace(url.PathEscape(id))
+}
+
+// oneLine keeps a value from adding headers to the part it is for.
+func oneLine(s string) string { return strings.NewReplacer("\r", " ", "\n", " ").Replace(s) }
 
 func (a Attachment) data() ([]byte, error) {
 	if a.File != "" {
@@ -96,7 +118,7 @@ func ExpandAttachments(env, mode string, atts []Attachment) (string, error) {
 					}
 					return base64.StdEncoding.EncodeToString(b)
 				}
-				return "cid:" + a.cid()
+				return cidURL(a.cid())
 			}
 		}
 		if firstErr == nil {
@@ -154,7 +176,7 @@ func Package(env, mode, ver, action string, atts []Attachment, threshold int) (*
 		datas[a.Name] = b
 	}
 	if mode == "mtom" {
-		doc := etree.NewDocument()
+		doc := newDocument()
 		if err := doc.ReadFromString(env); err != nil {
 			return nil, fmt.Errorf("MTOM: envelope is not well-formed XML: %w", err)
 		}
@@ -195,7 +217,7 @@ func Package(env, mode, ver, action string, atts []Attachment, threshold int) (*
 			}
 			inc := e.CreateElement("xop:Include")
 			inc.CreateAttr("xmlns:xop", nsXOP)
-			inc.CreateAttr("href", "cid:"+p.cid)
+			inc.CreateAttr("href", cidURL(p.cid))
 			parts = append(parts, p)
 		}
 		walk(doc.Root())
@@ -230,7 +252,7 @@ func Package(env, mode, ver, action string, atts []Attachment, threshold int) (*
 		outerType = "application/soap+xml"
 	}
 	if ver == "1.2" && action != "" {
-		rootCT += `; action="` + action + `"`
+		rootCT += `; action="` + oneLine(action) + `"`
 	}
 	w, err := mw.CreatePart(textproto.MIMEHeader{"Content-Type": {rootCT}, "Content-Transfer-Encoding": {"8bit"}, "Content-ID": {"<" + rootCID + ">"}})
 	if err != nil {
@@ -239,7 +261,7 @@ func Package(env, mode, ver, action string, atts []Attachment, threshold int) (*
 	_, _ = w.Write([]byte(root))
 	pk := &Packaged{Root: root, Parts: []PartInfo{{ContentID: rootCID, ContentType: rootCT, Size: len(root), Root: true}}}
 	for _, p := range parts {
-		w, err := mw.CreatePart(textproto.MIMEHeader{"Content-Type": {p.ctype}, "Content-Transfer-Encoding": {"binary"}, "Content-ID": {"<" + p.cid + ">"}})
+		w, err := mw.CreatePart(textproto.MIMEHeader{"Content-Type": {oneLine(p.ctype)}, "Content-Transfer-Encoding": {"binary"}, "Content-ID": {"<" + p.cid + ">"}})
 		if err != nil {
 			return nil, err
 		}
@@ -255,8 +277,8 @@ func Package(env, mode, ver, action string, atts []Attachment, threshold int) (*
 // ParseMultipart splits a multipart/related message into its root part, in UTF-8, and attachments.
 // ok is false when contentType is not multipart/related (or cannot be parsed).
 func ParseMultipart(contentType string, data []byte) (root []byte, parts []PartInfo, ok bool) {
-	mt, params, err := mime.ParseMediaType(contentType)
-	if err != nil || !strings.HasPrefix(mt, "multipart/") || params["boundary"] == "" {
+	mt, params := mediaType(contentType)
+	if !strings.HasPrefix(mt, "multipart/") || params["boundary"] == "" {
 		return nil, nil, false
 	}
 	start := strings.Trim(params["start"], "<> ")
@@ -305,13 +327,15 @@ func ParseMultipart(contentType string, data []byte) (root []byte, parts []PartI
 		}
 		if len(datas[i]) <= 8<<20 {
 			p.Data = base64.StdEncoding.EncodeToString(datas[i])
+		} else {
+			p.large = datas[i]
 		}
 		atts = append(atts, p)
 	}
 	// mark XOP-referenced parts
 	if strings.Contains(string(root), "xop/include") {
 		for i := range atts {
-			if strings.Contains(string(root), "cid:"+atts[i].ContentID) || strings.Contains(string(root), "cid:"+url.PathEscape(atts[i].ContentID)) {
+			if strings.Contains(string(root), "cid:"+atts[i].ContentID) || strings.Contains(string(root), "cid:"+url.PathEscape(atts[i].ContentID)) || strings.Contains(string(root), cidURL(atts[i].ContentID)) {
 				atts[i].XOP = true
 			}
 		}
@@ -348,13 +372,15 @@ func Inflate(root []byte, atts []PartInfo) []byte {
 	if !bytes.Contains(root, []byte("xop/include")) {
 		return root
 	}
-	doc := etree.NewDocument()
+	doc := newDocument()
 	if err := doc.ReadFromBytes(root); err != nil || doc.Root() == nil {
 		return root
 	}
 	byID := map[string]string{}
 	for _, a := range atts {
-		byID[a.ContentID] = a.Data
+		if byID[a.ContentID] = a.Data; a.large != nil {
+			byID[a.ContentID] = base64.StdEncoding.EncodeToString(a.large)
+		}
 	}
 	var incs []*etree.Element
 	var walk func(*etree.Element)
