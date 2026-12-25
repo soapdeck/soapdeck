@@ -3,7 +3,6 @@ package wsdl
 import (
 	"encoding/base64"
 	"fmt"
-	"math/big"
 	"net/http"
 	"regexp"
 	"strings"
@@ -47,6 +46,13 @@ func LoadSchema(source string, client *http.Client, fresh bool) (*Schema, error)
 	s := &Schema{l: l}
 	schemaCache[source] = s
 	return s, nil
+}
+
+// ForgetSchema makes the next check read the WSDL again.
+func ForgetSchema(source string) {
+	schemaMu.Lock()
+	defer schemaMu.Unlock()
+	delete(schemaCache, source)
 }
 
 // Validate checks a SOAP response envelope against the output message of binding/operation (input
@@ -273,6 +279,8 @@ type validator struct {
 	l     *loader
 	errs  []string
 	depth map[string]int
+	types map[*xmldom.Node]*stype // simple types, resolved
+	tries int                     // members of unions tried for the current value
 }
 
 func (v *validator) errf(path, f string, a ...any) {
@@ -339,7 +347,7 @@ func (v *validator) element(n *xmldom.Node, sp elemSpec, path string) {
 		v.complex(n, sp.ict, sp.sch, path)
 	case sp.ist != nil:
 		v.noChildren(n, path)
-		v.simple(strings.TrimSpace(n.Text), sp.ist, path, 0)
+		v.value(n.Text, v.typeOf(sp.ist, 0), path)
 	case sp.hasType:
 		v.typed(n, sp.typ, path)
 	default:
@@ -360,7 +368,7 @@ func (v *validator) typed(n *xmldom.Node, q qn, path string) {
 			return
 		}
 		v.noChildren(n, path)
-		v.builtin(strings.TrimSpace(n.Text), q.local, path)
+		v.value(n.Text, builtinType(q.local), path)
 		return
 	}
 	if it := v.l.ctypes[q]; it != nil {
@@ -369,7 +377,7 @@ func (v *validator) typed(n *xmldom.Node, q qn, path string) {
 	}
 	if it := v.l.stypes[q]; it != nil {
 		v.noChildren(n, path)
-		v.simple(strings.TrimSpace(n.Text), it.n, path, 0)
+		v.value(n.Text, v.typeOf(it.n, 0), path)
 		return
 	}
 	v.errf(path, "type %s is not declared", q.local)
@@ -421,16 +429,14 @@ func (v *validator) complex(n *xmldom.Node, ct *xmldom.Node, s *schemaInfo, path
 
 	if m.simpleQ != nil || m.simple != nil {
 		v.noChildren(n, path)
+		t := &stype{space: "preserve"}
 		if m.simpleQ != nil {
-			if m.simpleQ.ns == nsXSD {
-				v.builtin(strings.TrimSpace(n.Text), m.simpleQ.local, path)
-			} else if it := v.l.stypes[*m.simpleQ]; it != nil {
-				v.simple(strings.TrimSpace(n.Text), it.n, path, 0)
-			}
+			t = v.typeNamed(*m.simpleQ, 0)
 		}
 		if m.simple != nil {
-			v.facets(strings.TrimSpace(n.Text), m.simple, path)
+			t = t.restricted(m.simple)
 		}
+		v.value(n.Text, t, path)
 		return
 	}
 	if !m.mixed && strings.TrimSpace(n.Text) != "" && len(m.particles) > 0 {
@@ -623,20 +629,18 @@ func (v *validator) addAttrGroup(c *xmldom.Node, m *model, depth int) {
 }
 
 func (v *validator) attrValue(val string, decl *xmldom.Node, s *schemaInfo, path string) {
-	if f := decl.Attr("fixed"); f != "" && val != f {
-		v.errf(path, "value %q must be %q (fixed)", val, f)
-	}
-	if t := decl.Attr("type"); t != "" {
+	t := &stype{space: "preserve"}
+	if name := decl.Attr("type"); name != "" {
 		q := qn{}
-		q.ns, q.local = decl.QName(t)
-		if q.ns == nsXSD {
-			v.builtin(val, q.local, path)
-		} else if it := v.l.stypes[q]; it != nil {
-			v.simple(val, it.n, path, 0)
-		}
+		q.ns, q.local = decl.QName(name)
+		t = v.typeNamed(q, 0)
 	} else if st := decl.First("simpleType"); st != nil {
-		v.simple(val, st, path, 0)
+		t = v.typeOf(st, 0)
 	}
+	if f := decl.Attr("fixed"); f != "" && !t.equal(t.normalize(val), t.normalize(f)) {
+		v.errf(path, "value %q must be %q (fixed)", clip(val), clip(f))
+	}
+	v.value(val, t, path)
 }
 
 // matcher matches child elements against particles; positions are sets so optional and repeated particles
@@ -888,157 +892,6 @@ func anyAllows(p *xmldom.Node, s *schemaInfo, ns string) bool {
 	return false
 }
 
-// simple checks a value against a simpleType declaration.
-func (v *validator) simple(val string, st *xmldom.Node, path string, depth int) {
-	if depth > 10 {
-		return
-	}
-	for _, c := range st.Children {
-		switch c.Local {
-		case "restriction":
-			if b := c.Attr("base"); b != "" {
-				q := qn{}
-				q.ns, q.local = c.QName(b)
-				if q.ns == nsXSD {
-					v.builtin(val, q.local, path)
-				} else if it := v.l.stypes[q]; it != nil {
-					v.simple(val, it.n, path, depth+1)
-				}
-			} else if in := c.First("simpleType"); in != nil {
-				v.simple(val, in, path, depth+1)
-			}
-			v.facets(val, c, path)
-		case "list":
-			for _, item := range strings.Fields(val) {
-				if t := c.Attr("itemType"); t != "" {
-					q := qn{}
-					q.ns, q.local = c.QName(t)
-					if q.ns == nsXSD {
-						v.builtin(item, q.local, path)
-					} else if it := v.l.stypes[q]; it != nil {
-						v.simple(item, it.n, path, depth+1)
-					}
-				}
-			}
-		case "union":
-			// accept when any member type accepts
-			saved := v.errs
-			members := strings.Fields(c.Attr("memberTypes"))
-			okAny := len(members) == 0 && c.First("simpleType") == nil
-			for _, mtn := range members {
-				v.errs = nil
-				q := qn{}
-				q.ns, q.local = c.QName(mtn)
-				if q.ns == nsXSD {
-					v.builtin(val, q.local, path)
-				} else if it := v.l.stypes[q]; it != nil {
-					v.simple(val, it.n, path, depth+1)
-				}
-				if len(v.errs) == 0 {
-					okAny = true
-				}
-			}
-			for _, in := range c.Elems("simpleType") {
-				v.errs = nil
-				v.simple(val, in, path, depth+1)
-				if len(v.errs) == 0 {
-					okAny = true
-				}
-			}
-			v.errs = saved
-			if !okAny {
-				v.errf(path, "value %q matches none of the union's member types", val)
-			}
-		}
-	}
-}
-
-var patternCache sync.Map
-
-func (v *validator) facets(val string, r *xmldom.Node, path string) {
-	var enums []string
-	var patterns []string
-	for _, f := range r.Children {
-		fv := f.Attr("value")
-		switch f.Local {
-		case "enumeration":
-			enums = append(enums, fv)
-		case "pattern":
-			patterns = append(patterns, fv)
-		case "length":
-			if n := atoiDefault(fv, -1); n >= 0 && runeLen(val) != n {
-				v.errf(path, "value %q must be exactly %d characters", clip(val), n)
-			}
-		case "minLength":
-			if n := atoiDefault(fv, -1); n >= 0 && runeLen(val) < n {
-				v.errf(path, "value %q is shorter than %d characters", clip(val), n)
-			}
-		case "maxLength":
-			if n := atoiDefault(fv, -1); n >= 0 && runeLen(val) > n {
-				v.errf(path, "value %q is longer than %d characters", clip(val), n)
-			}
-		case "minInclusive", "maxInclusive", "minExclusive", "maxExclusive":
-			a, ok1 := new(big.Float).SetString(val)
-			b, ok2 := new(big.Float).SetString(fv)
-			if !ok1 || !ok2 {
-				continue
-			}
-			c := a.Cmp(b)
-			bad := (f.Local == "minInclusive" && c < 0) || (f.Local == "maxInclusive" && c > 0) ||
-				(f.Local == "minExclusive" && c <= 0) || (f.Local == "maxExclusive" && c >= 0)
-			if bad {
-				v.errf(path, "value %s violates %s %s", val, f.Local, fv)
-			}
-		}
-	}
-	if len(enums) > 0 {
-		found := false
-		for _, e := range enums {
-			if e == val {
-				found = true
-			}
-		}
-		if !found {
-			v.errf(path, "value %q is not one of %s", clip(val), strings.Join(uniq(enums), ", "))
-		}
-	}
-	if len(patterns) > 0 {
-		// several patterns in one restriction are alternatives
-		matched, checked := false, false
-		for _, p := range patterns {
-			re := compileXSDPattern(p)
-			if re == nil {
-				continue
-			}
-			checked = true
-			if re.MatchString(val) {
-				matched = true
-			}
-		}
-		if checked && !matched {
-			v.errf(path, "value %q does not match pattern %s", clip(val), patterns[0])
-		}
-	}
-}
-
-// compileXSDPattern translates an XSD regular expression (implicitly anchored) to Go's; nil when it uses
-// syntax Go cannot express (character class subtraction, \i \c), in which case the facet is not checked.
-func compileXSDPattern(p string) *regexp.Regexp {
-	if re, ok := patternCache.Load(p); ok {
-		r, _ := re.(*regexp.Regexp)
-		return r
-	}
-	var re *regexp.Regexp
-	if !strings.Contains(p, "-[") && !strings.Contains(p, `\i`) && !strings.Contains(p, `\c`) && !strings.Contains(p, `\I`) && !strings.Contains(p, `\C`) {
-		q := strings.NewReplacer(`\p{IsBasicLatin}`, `\x00-\x7F`).Replace(p)
-		re, _ = regexp.Compile(`^(?:` + q + `)$`)
-	}
-	patternCache.Store(p, re)
-	return re
-}
-
-func runeLen(s string) int { return len([]rune(s)) }
-
 func clip(s string) string {
 	if len(s) > 60 {
 		return s[:57] + "…"
@@ -1061,8 +914,11 @@ var (
 	reGDay     = regexp.MustCompile(`^---\d{2}` + tz + `$`)
 	reGMD      = regexp.MustCompile(`^--\d{2}-\d{2}` + tz + `$`)
 	reHex      = regexp.MustCompile(`^([0-9a-fA-F]{2})*$`)
-	reNCName   = regexp.MustCompile(`^[\p{L}_][\p{L}\p{N}._\-]*$`)
-	reQName    = regexp.MustCompile(`^([\p{L}_][\p{L}\p{N}._\-]*:)?[\p{L}_][\p{L}\p{N}._\-]*$`)
+	ncName     = nameStart.minus(runeSet{{':', ':'}}).String() + nameSet.minus(runeSet{{':', ':'}}).String() + `*`
+	reNCName   = regexp.MustCompile(`^` + ncName + `$`)
+	reQName    = regexp.MustCompile(`^(?:` + ncName + `:)?` + ncName + `$`)
+	reName     = regexp.MustCompile(`^` + nameStart.String() + nameSet.String() + `*$`)
+	reNMToken  = regexp.MustCompile(`^` + nameSet.String() + `+$`)
 	reLanguage = regexp.MustCompile(`^[a-zA-Z]{1,8}(-[a-zA-Z0-9]{1,8})*$`)
 )
 
@@ -1075,75 +931,55 @@ var intRanges = map[string][2]string{
 	"integer": {"", ""},
 }
 
-// builtin checks a value's lexical form for an XSD built-in type.
-func (v *validator) builtin(val, typ, path string) {
-	bad := func() { v.errf(path, "value %q is not a valid xs:%s", clip(val), typ) }
+// validBuiltin reports whether val, with its white space normalized, is written as the built-in type wants it.
+func validBuiltin(typ, val string) bool {
 	if r, ok := intRanges[typ]; ok {
 		if !reInt.MatchString(val) {
-			bad()
-			return
+			return false
 		}
-		n, _ := new(big.Int).SetString(strings.TrimPrefix(val, "+"), 10)
-		if r[0] != "" {
-			lo, _ := new(big.Int).SetString(r[0], 10)
-			if n.Cmp(lo) < 0 {
-				bad()
-				return
-			}
-		}
-		if r[1] != "" {
-			hi, _ := new(big.Int).SetString(r[1], 10)
-			if n.Cmp(hi) > 0 {
-				bad()
-			}
-		}
-		return
+		n := parseDecimal(val)
+		return (r[0] == "" || n.cmp(parseDecimal(r[0])) >= 0) && (r[1] == "" || n.cmp(parseDecimal(r[1])) <= 0)
 	}
-	ok := true
 	switch typ {
 	case "decimal":
-		ok = reDecimal.MatchString(val)
+		return reDecimal.MatchString(val)
 	case "float", "double":
-		ok = reFloat.MatchString(val)
+		return reFloat.MatchString(val)
 	case "boolean":
-		ok = val == "true" || val == "false" || val == "1" || val == "0"
+		return val == "true" || val == "false" || val == "1" || val == "0"
 	case "dateTime":
-		ok = reDateTime.MatchString(val)
+		return reDateTime.MatchString(val) && validDate(typ, val)
 	case "date":
-		ok = reDate.MatchString(val)
+		return reDate.MatchString(val) && validDate(typ, val)
 	case "time":
-		ok = reTime.MatchString(val)
+		return reTime.MatchString(val) && validDate(typ, val)
 	case "duration":
-		ok = reDuration.MatchString(val) && val != "P" && val != "-P" && !strings.HasSuffix(val, "T")
+		return reDuration.MatchString(val) && val != "P" && val != "-P" && !strings.HasSuffix(val, "T")
 	case "gYear":
-		ok = reGYear.MatchString(val)
+		return reGYear.MatchString(val)
 	case "gYearMonth":
-		ok = reGYM.MatchString(val)
+		return reGYM.MatchString(val) && validDate(typ, val)
 	case "gMonth":
-		ok = reGMonth.MatchString(val)
+		return reGMonth.MatchString(val) && validDate(typ, val)
 	case "gDay":
-		ok = reGDay.MatchString(val)
+		return reGDay.MatchString(val) && validDate(typ, val)
 	case "gMonthDay":
-		ok = reGMD.MatchString(val)
+		return reGMD.MatchString(val) && validDate(typ, val)
 	case "hexBinary":
-		ok = reHex.MatchString(val)
+		return reHex.MatchString(val)
 	case "base64Binary":
-		compact := strings.Map(func(r rune) rune {
-			if r == ' ' || r == '\n' || r == '\r' || r == '\t' {
-				return -1
-			}
-			return r
-		}, val)
-		_, err := base64.StdEncoding.DecodeString(compact)
-		ok = err == nil
+		_, err := base64.StdEncoding.DecodeString(strings.ReplaceAll(val, " ", ""))
+		return err == nil
 	case "NCName", "ID", "IDREF", "ENTITY":
-		ok = reNCName.MatchString(val)
+		return reNCName.MatchString(val)
+	case "Name":
+		return reName.MatchString(val)
+	case "NMTOKEN":
+		return reNMToken.MatchString(val)
 	case "QName":
-		ok = reQName.MatchString(val)
+		return reQName.MatchString(val)
 	case "language":
-		ok = reLanguage.MatchString(val)
+		return reLanguage.MatchString(val)
 	}
-	if !ok {
-		bad()
-	}
+	return true
 }
