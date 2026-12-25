@@ -161,6 +161,20 @@ type group struct {
 	names   map[string]bool   // request names taken
 }
 
+var reLineEnd = regexp.MustCompile(`(?:\\r)+\n`)
+
+// lineEnds removes the \r that SoapUI on Windows spells out before each line break, everywhere in the project.
+func lineEnds(e *etree.Element) {
+	for _, c := range e.Child {
+		switch c := c.(type) {
+		case *etree.Element:
+			lineEnds(c)
+		case *etree.CharData:
+			c.Data = reLineEnd.ReplaceAllString(c.Data, "\n")
+		}
+	}
+}
+
 // Convert reads a SoapUI project file.
 func Convert(data []byte) (*Result, error) {
 	doc := etree.NewDocument()
@@ -171,6 +185,7 @@ func Convert(data []byte) (*Result, error) {
 	if root == nil || root.Tag != "soapui-project" {
 		return nil, errors.New("not a SoapUI project (no soapui-project element)")
 	}
+	lineEnds(root)
 	if kid(root, "encryptedContent") != nil {
 		return nil, errors.New("this SoapUI project is password-protected: remove the project password in SoapUI, save, and import again")
 	}

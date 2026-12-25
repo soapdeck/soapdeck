@@ -1,6 +1,7 @@
 package soapui
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -198,5 +199,26 @@ func TestSavedWSDLOfASecondInterface(t *testing.T) {
 <con:interface type="wsdl" name="B" definition="http://x/s?wsdl" soapVersion="1_2"><con:definitionCache type="TEXT" rootPart="http://x/s?wsdl"><con:part><con:url>http://x/s?wsdl</con:url><con:content>&lt;d/></con:content><con:type>http://schemas.xmlsoap.org/wsdl/</con:type></con:part></con:definitionCache></con:interface></con:soapui-project>`)
 	if m := res.Projects[0]; len(res.Projects) != 1 || m.Project["source"] != "wsdl/s-wsdl.wsdl" || m.Files["wsdl/s-wsdl.wsdl"] != "<d/>" {
 		t.Errorf("source %v, files %v", m.Project["source"], m.Files)
+	}
+}
+
+// SoapUI on Windows writes a line end as \r, spelled out, and a line break. It is not part of a message.
+func TestWindowsLineEndsAreNotText(t *testing.T) {
+	body := "<a>\\r\n   <b>?</b>\\r\n</a>"
+	res := convert(t, head+`<con:interface type="wsdl" name="B" definition="http://x/b.wsdl" soapVersion="1_1"><con:operation name="Op" action="">
+<con:call name="Mine"><con:endpoint>http://x/</con:endpoint><con:request><![CDATA[`+body+`]]></con:request></con:call>
+<con:call name="Escaped"><con:endpoint>http://x/</con:endpoint><con:request>`+strings.ReplaceAll(body, "<", "&lt;")+`</con:request></con:call>
+<con:call name="Own"><con:endpoint>http://x/</con:endpoint><con:request><![CDATA[<a>C:\reports \r\n</a>]]></con:request></con:call></con:operation></con:interface></con:soapui-project>`)
+	for name, want := range map[string]string{
+		"Mine": "<a>\n   <b>?</b>\n</a>", "Escaped": "<a>\n   <b>?</b>\n</a>",
+		"Own": `<a>C:\reports \r\n</a>`, // somebody's own backslashes stay
+	} {
+		if got := reqByName(res.Projects[0].Project, name)["body"]; got != want {
+			t.Errorf("%s: %q, want %q", name, got, want)
+		}
+	}
+	b, err := json.Marshal(convert(t, suiteXML(step(body, ""), "")))
+	if err != nil || strings.Contains(string(b), `\\r`) || !strings.Contains(string(b), `\n   `) {
+		t.Errorf("a test step: %v %s", err, b)
 	}
 }
