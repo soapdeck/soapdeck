@@ -163,12 +163,20 @@ func writeFolder(dir string, m *Manifest, before contents) (string, error) {
 	for f, text := range before {
 		want[f] = text
 	}
-	for f := range before.own() {
+	own := before.own()
+	for f := range before {
 		if _, ok := written[f]; ok {
 			continue
 		}
 		p, err := inside(dir, f)
-		if err != nil || isAnyOf(p, dir, written) {
+		if err != nil {
+			continue
+		}
+		if isAnyOf(p, dir, written) {
+			delete(want, f) // written, under a name in other letter case
+			continue
+		}
+		if !own[f] {
 			continue
 		}
 		if err := os.Remove(p); err == nil || errors.Is(err, os.ErrNotExist) {
