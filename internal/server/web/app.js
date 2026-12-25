@@ -7,14 +7,15 @@ const uid = () => Math.random().toString(36).slice(2, 10);
 async function api(path, opts = {}) {
   const r = await fetch('/api/' + path, {
     method: opts.method || (opts.body ? 'POST' : 'GET'),
-    headers: { 'X-SoapDeck-Token': TOKEN, 'Content-Type': 'application/json' },
-    body: opts.body ? JSON.stringify(opts.body) : undefined,
+    headers: { 'X-SoapDeck-Token': TOKEN, 'Content-Type': 'application/json', ...opts.headers },
+    body: typeof opts.body === 'string' ? opts.body : opts.body ? JSON.stringify(opts.body) : undefined,
     signal: opts.signal,
   });
+  if (opts.onResponse) opts.onResponse(r);
   if (r.status === 204) return {};
   if (r.status === 401 && !loaded) showLocked(); // once loaded, the page stays usable, so that work can be copied out of it
   const j = await r.json().catch(e => { if (r.ok) throw new Error('The answer from SoapDeck was cut off: ' + e.message); return {}; });
-  if (!r.ok) throw new Error(j.error || r.statusText);
+  if (!r.ok) throw Object.assign(new Error(j.error || r.statusText), { status: r.status });
   return j;
 }
 
@@ -67,7 +68,133 @@ const collapsed = {};
 
 let loaded = false; // nothing is saved before the stored workspace is here: it would be replaced by an empty one
 let saveTimer;
-function save() { if (!loaded) return; clearTimeout(saveTimer); saveTimer = setTimeout(() => { saveTimer = 0; api('workspace', { method: 'PUT', body: ws }).catch(e => toast('Save failed: ' + e.message, true)); }, 400); }
+function save() { if (!loaded) return; clearTimeout(saveTimer); saveTimer = setTimeout(() => { saveTimer = 0; storeWs().catch(e => toast('Save failed: ' + e.message, true)); }, 400); }
+
+// ---------- several windows ----------
+// Every stored workspace has a version. A save names the one it is based on and is refused if another window has saved
+// since; then both sides are merged and saved again. A window without unsaved changes takes over what others saved.
+let wsRevs = []; // the versions a save may replace: the one this page knows, and its own saves that got no answer yet
+let wsBase = {}; // the workspace of that version, to tell the changes made here from those made elsewhere
+const ifMatch = () => wsRevs.map(r => `"${r}"`).join(', ');
+async function fetchWs() {
+  let rev = ''; const w = await api('workspace', { onResponse: r => { rev = r.headers.get('X-SoapDeck-Rev') || ''; } });
+  if (!Array.isArray(w.projects || [])) throw new Error('The answer from SoapDeck is not a workspace.');
+  w.projects = (w.projects || []).map(p => ({ requests: [], ...p })); w.settings = { ...DEF_SETTINGS, ...(w.settings || {}) }; w.profiles = w.profiles || [];
+  if (!w.envs || !w.envs.length) w.envs = [{ id: 'default', name: 'Default', vars: {} }];
+  if (!w.workspaces || !w.workspaces.length) w.workspaces = [{ id: 'default', name: 'Default' }];
+  wsRevs = [rev]; wsBase = JSON.parse(JSON.stringify(w));
+  return w;
+}
+function pickActive() { // a workspace and an environment that exist
+  if (!ws.workspaces.find(x => x.id === ws.activeWorkspace)) ws.activeWorkspace = ws.workspaces[0].id;
+  if (!visEnvs().length) ws.envs.unshift({ id: uid(), name: 'Default', vars: {} });
+  if (!visEnvs().find(e => e.id === ws.activeEnv)) ws.activeEnv = visEnvs()[0].id;
+}
+let storing = Promise.resolve(), storesWaiting = 0;
+function storeWs() { // one save at a time, each with the newest state
+  storesWaiting++;
+  const run = storing.then(async () => {
+    try {
+      for (let i = 0; ; i++) {
+        const body = JSON.stringify(ws), rev = uid() + uid(), from = ifMatch();
+        wsRevs.push(rev); // until the answer is here, either version can be the stored one
+        try {
+          await api('workspace', { method: 'PUT', body, headers: { 'If-Match': from, 'X-SoapDeck-Rev': rev } });
+          wsRevs = [rev]; wsBase = JSON.parse(body); return;
+        } catch (e) {
+          if (e.status !== 409 || i > 4) throw e;
+          await mergeWs();
+        }
+      }
+    } finally { storesWaiting--; }
+  });
+  storing = run.catch(() => { });
+  return run;
+}
+function followWs(rev) { // rev is the stored version, if the server knows
+  const known = () => rev === null || wsRevs.includes(rev);
+  if (!loaded || known() || saveTimer || storesWaiting) return; // a save finds out by itself
+  storing = storing.then(() => known() ? undefined : mergeWs()).catch(() => { }); // the next heartbeat tries again
+}
+async function mergeWs() {
+  const base = wsBase, theirs = await fetchWs(), kept = [], copies = [];
+  const shown = () => { const id = (activeReq || '').replace(/^\w+:/, ''), f = findReq(id) || findSuite(id); return JSON.stringify(f ? [f.r || f.su, f.p.name, f.p.profileId] : ws.projects.find(p => p.id === id)); };
+  const before = shown(), known = new Set(ws.projects.map(p => p.id + ' ' + p.source));
+  merge3(base, ws, theirs, [], kept, copies);
+  pickActive();
+  for (const id of [...openTabs]) if (!tabExists(id)) closeTab(id, true);
+  applyUiSettings(); renderEnvSel(); renderTree(); renderTabs();
+  if (shown() !== before) renderEditor(); // only then: it takes the cursor out of a field
+  for (const p of ws.projects) if (!known.has(p.id + ' ' + p.source)) loadModel(p, true);
+  refreshLinkStatus();
+  if (copies.length) toast(`Changed in two windows at once. Both versions are kept: ${copies.join(', ')}.`, true);
+  else if (kept.length) toast(`Changed in two windows at once. This window’s version is kept: ${kept.join(', ')}.`, true);
+}
+const isObj = v => !!v && typeof v === 'object' && !Array.isArray(v);
+const byId = v => { // a list of things with ids of their own, by id
+  if (!Array.isArray(v)) return null;
+  const m = new Map(); for (const x of v) { if (!isObj(x) || typeof x.id !== 'string' || m.has(x.id)) return null; m.set(x.id, x); }
+  return m;
+};
+function same(a, b) {
+  if (a === b) return true;
+  if (!a || !b || typeof a !== 'object' || typeof b !== 'object' || Array.isArray(a) !== Array.isArray(b)) return false;
+  const k = Object.keys(a).filter(x => a[x] !== undefined);
+  return k.length === Object.keys(b).filter(x => b[x] !== undefined).length && k.every(x => Object.hasOwn(b, x) && same(a[x], b[x]));
+}
+const WINDOW_ONLY = new Set(['activeWorkspace', 'activeEnv', 'loadError', 'env']); // what a window shows; each keeps its own
+const skipKey = (k, mine) => k === '__proto__' || (WINDOW_ONLY.has(k) && typeof mine[k] === 'string');
+// become makes mine equal to theirs. Objects stay the same ones, because editors and dialogs that are open hold them.
+function become(mine, theirs) {
+  if (isObj(mine) && isObj(theirs)) {
+    for (const k of Object.keys(mine)) if (!Object.hasOwn(theirs, k) && !skipKey(k, mine)) delete mine[k];
+    for (const k of Object.keys(theirs)) if (!skipKey(k, mine)) mine[k] = become(mine[k], theirs[k]);
+    return mine;
+  }
+  if (Array.isArray(mine) && Array.isArray(theirs)) {
+    const m = byId(mine); mine.splice(0, mine.length, ...theirs.map(x => m && isObj(x) && m.has(x.id) ? become(m.get(x.id), x) : x));
+    return mine;
+  }
+  return theirs;
+}
+// merge3 brings the changes from base to theirs into mine and returns it. Of a value changed on both sides, mine stays and
+// kept names it; of a request or suite, both versions stay and copies names it.
+function merge3(base, mine, theirs, path, kept, copies) {
+  if (same(mine, theirs) || same(theirs, base)) return mine;
+  if (same(mine, base)) return become(mine, theirs);
+  if (isObj(mine) && isObj(theirs)) {
+    const b = isObj(base) ? base : {}, at = mine.name ? [...path, String(mine.name)] : path;
+    for (const k of new Set([...Object.keys(mine), ...Object.keys(theirs)])) {
+      if (skipKey(k, mine)) continue;
+      const v = merge3(b[k], mine[k], theirs[k], isObj(theirs[k]) || byId(theirs[k])?.size ? at : [...at, k], kept, copies);
+      if (v === undefined) delete mine[k]; else mine[k] = v;
+    }
+    return mine;
+  }
+  const m = byId(mine), t = byId(theirs), b = byId(base) || new Map();
+  if (m && t) {
+    const common = l => l.filter(x => m.has(x.id) && t.has(x.id) && b.has(x.id)).map(x => x.id).join();
+    const mineFirst = common(mine) !== common(base || []); // the order of the side that moved something
+    const order = (mineFirst ? mine : theirs).map(x => x.id), rest = (mineFirst ? theirs : mine).map(x => x.id);
+    rest.forEach((id, i) => { if (!order.includes(id)) order.splice(i ? order.indexOf(rest[i - 1]) + 1 : 0, 0, id); });
+    const out = [];
+    for (const id of order) {
+      const x = m.get(id), y = t.get(id), o = b.get(id);
+      if (!x || !y) { if (!o || !same(x || y, o)) out.push(x || y); continue; } // new, or deleted on one side and changed on the other
+      const own = [], other = JSON.parse(JSON.stringify(y));
+      out.push(merge3(o, x, y, path, own, copies));
+      if (!own.length) continue;
+      const copy = Array.isArray(x.cases) ? cloneSuite(other) : typeof x.body === 'string' ? { ...other, id: uid() } : null;
+      if (!copy) { kept.push(...own); continue; }
+      copy.name = `${other.name} (other window)`; out.push(copy); copies.push([...path, copy.name].join(' › '));
+    }
+    mine.splice(0, mine.length, ...out);
+    return mine;
+  }
+  if (mine === undefined) return theirs; // deleted here, changed there
+  if (theirs !== undefined) kept.push(path.join(' › '));
+  return mine;
+}
 
 const findReq = id => { for (const p of ws.projects) { const r = p.requests.find(r => r.id === id); if (r) return { p, r }; } return null; };
 const profileOf = p => ws.profiles.find(x => x.id === p.profileId) || null;
@@ -1246,9 +1373,9 @@ function flushPending() { // best effort: keepalive requests survive page unload
   if (!saveTimer) return;
   clearTimeout(saveTimer); saveTimer = 0;
   const body = JSON.stringify(ws);
-  if (body.length < 60000) fetch('/api/workspace', { method: 'PUT', keepalive: true, headers: { 'X-SoapDeck-Token': TOKEN, 'Content-Type': 'application/json' }, body });
+  if (body.length < 60000) fetch('/api/workspace', { method: 'PUT', keepalive: true, headers: { 'X-SoapDeck-Token': TOKEN, 'Content-Type': 'application/json', 'If-Match': ifMatch() }, body });
 }
-function flushSave() { if (!loaded) return Promise.reject(new Error('The workspace is not loaded.')); clearTimeout(saveTimer); saveTimer = 0; return api('workspace', { method: 'PUT', body: ws }); }
+function flushSave() { if (!loaded) return Promise.reject(new Error('The workspace is not loaded.')); clearTimeout(saveTimer); saveTimer = 0; return storeWs(); }
 
 // One-line label of an assertion result; a script shows its first meaningful line instead of all its code.
 function asrtLabel(a) {
@@ -2452,13 +2579,8 @@ async function boot() {
   $('header').inert = $('main').inert = true;
   try {
     if (!TOKEN && !await unlock()) return;
-    const w = await api('workspace');
-    if (!Array.isArray(w.projects || [])) throw new Error('The answer from SoapDeck is not a workspace.');
-    ws = Object.assign(ws, w); ws.projects = (ws.projects || []).map(p => ({ requests: [], ...p })); ws.settings = { ...DEF_SETTINGS, ...(ws.settings || {}) }; ws.profiles = ws.profiles || []; if (!ws.envs || !ws.envs.length) ws.envs = [{ id: 'default', name: 'Default', vars: {} }];
-    ws.workspaces = ws.workspaces && ws.workspaces.length ? ws.workspaces : [{ id: 'default', name: 'Default' }];
-    if (!ws.workspaces.find(x => x.id === ws.activeWorkspace)) ws.activeWorkspace = ws.workspaces[0].id;
-    if (!visEnvs().length) ws.envs.unshift({ id: uid(), name: 'Default', vars: {} });
-    if (!visEnvs().find(e => e.id === ws.activeEnv)) ws.activeEnv = visEnvs()[0].id;
+    ws = Object.assign(ws, await fetchWs());
+    pickActive();
   } catch (e) { return locked ? undefined : loadFailed(e); }
   loaded = true; $('header').inert = $('main').inert = false;
   applyUiSettings(); renderEnvSel(); renderTree(); renderTabs(); renderEditor();
@@ -2480,8 +2602,9 @@ const opened = boot();
 // Tell the server this page is open; the desktop shell exits when its last page goes away.
 {
   const page = uid() + uid();
-  const hello = () => TOKEN && !locked && api('hello?id=' + page).catch(() => { });
+  const hello = () => TOKEN && !locked && api('hello?id=' + page, { onResponse: r => { if (r.ok) followWs(r.headers.get('X-SoapDeck-Rev')); } }).catch(() => { });
   opened.then(hello); setInterval(hello, 15000);
+  addEventListener('focus', hello); document.addEventListener('visibilitychange', () => { if (!document.hidden) hello(); });
   const bye = () => TOKEN && navigator.sendBeacon('/api/bye?id=' + page + '&token=' + encodeURIComponent(TOKEN));
   addEventListener('pagehide', e => { flushPending(); bye(); });
 }

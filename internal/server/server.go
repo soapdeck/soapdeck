@@ -6,6 +6,7 @@ import (
 	"context"
 	"embed"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"html"
 	"io"
@@ -44,6 +45,7 @@ type Server struct {
 	links   linkState
 	monitor recorder
 	mu      sync.Mutex
+	saveMu  sync.Mutex // one save of the workspace and its project folders at a time
 }
 
 func New(dataDir, token string) (*Server, error) {
@@ -168,10 +170,33 @@ func jsonErr(w http.ResponseWriter, code int, msg string) {
 	_ = json.NewEncoder(w).Encode(map[string]string{"error": msg})
 }
 
+// revHeader names a version of the workspace. A window sends the version its save is based on (If-Match, see matches) and
+// a name for the new one, so that it knows the version even if the answer gets lost.
+const revHeader = "X-SoapDeck-Rev"
+
+func (s *Server) revHeader(w http.ResponseWriter) {
+	if rev, err := s.DB.WorkspaceRev(); err == nil {
+		w.Header().Set(revHeader, rev)
+	}
+}
+
+// matches returns the versions in If-Match headers, or nil without one.
+func matches(h []string) (out []string) {
+	for _, v := range h {
+		for part := range strings.SplitSeq(v, ",") {
+			out = append(out, strings.Trim(strings.TrimSpace(part), `"`))
+		}
+	}
+	return out
+}
+
 func (s *Server) workspace(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case http.MethodGet:
+		s.saveMu.Lock()
+		s.revHeader(w)
 		b, err := s.DB.Workspace()
+		s.saveMu.Unlock()
 		if err != nil {
 			jsonErr(w, 500, err.Error())
 			return
@@ -184,7 +209,14 @@ func (s *Server) workspace(w http.ResponseWriter, r *http.Request) {
 			jsonErr(w, 400, "invalid JSON")
 			return
 		}
-		if err := s.DB.SaveWorkspace(b); err != nil {
+		s.saveMu.Lock() // also for the project folders: an older state must not be written after a newer one
+		defer s.saveMu.Unlock()
+		err = s.DB.SaveWorkspaceFrom(b, matches(r.Header.Values("If-Match")), r.Header.Get(revHeader))
+		if errors.Is(err, store.ErrOutdated) {
+			jsonErr(w, 409, err.Error())
+			return
+		}
+		if err != nil {
 			jsonErr(w, 500, err.Error())
 			return
 		}
