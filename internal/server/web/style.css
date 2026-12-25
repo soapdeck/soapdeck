@@ -232,6 +232,7 @@ details>summary{padding:4px 0;cursor:pointer}
 .card textarea{height:90px}
 .card p.muted{font-size:var(--fs-sm);line-height:1.5}
 #toast{position:fixed;bottom:var(--s4);right:var(--s4);background:var(--bg2);border:1px solid var(--line);border-left:3px solid var(--ok);padding:var(--s3) var(--s4);border-radius:var(--r);z-index:20;max-width:520px;box-shadow:var(--shadow)}
+#toast button{margin-left:var(--s3)}
 #toast.bad{border-left-color:var(--bad)}
 
 /* ---------- code: syntax colors, editor, viewer ---------- */

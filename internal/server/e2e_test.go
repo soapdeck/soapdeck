@@ -319,3 +319,38 @@ func TestE2EEditor(t *testing.T) {
 	}
 	runUI(t, s, s.Handler(), "editor.js", &hitLog{}, nil)
 }
+
+// Dialogs, deleting and undoing, and the mock tab. See dialogs.js.
+func TestE2EDialogs(t *testing.T) {
+	s, err := New(t.TempDir(), "e2e-token")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	defer s.Mocks.StopAll()
+	req := func(id, name string) map[string]any {
+		return map[string]any{"id": id, "name": name, "body": emptyEnvelope, "endpoint": "http://127.0.0.1:1/", "soapVersion": "1.1", "headers": []any{}, "assertions": []any{},
+			"auth": map[string]any{"type": "none"}, "security": map[string]any{}, "opKey": "CalcService/CalcSoap/Add", "profileId": ""}
+	}
+	step := func(id string) any {
+		return map[string]any{"id": id, "type": "request", "requestId": "r1", "assertions": []any{}, "extract": []any{}}
+	}
+	ws, _ := json.Marshal(map[string]any{"activeEnv": "e1", "envs": []any{map[string]any{"id": "e1", "name": "Dev", "vars": map[string]any{"a": "1"}}, map[string]any{"id": "e2", "name": "Prod", "vars": map[string]any{}}},
+		"profiles": []any{map[string]any{"id": "c1", "name": "One", "tls": map[string]any{}}, map[string]any{"id": "c2", "name": "Two", "tls": map[string]any{}}},
+		"projects": []any{map[string]any{"id": "p", "name": "Calc", "source": filepath.Join(copyCalc(t), "calc.wsdl"), "profileId": "", "requests": []any{req("r1", "First"), req("r2", "Second"), req("r3", "Third")},
+			"suites": []any{map[string]any{"id": "s", "name": "Smoke", "vars": []any{}, "cases": []any{map[string]any{"id": "ca", "name": "Case A", "steps": []any{step("s1")}}, map[string]any{"id": "cb", "name": "Case B", "steps": []any{}}}}}}}})
+	if err := s.DB.SaveWorkspace(ws); err != nil {
+		t.Fatal(err)
+	}
+	folder := filepath.Join(t.TempDir(), "calc")
+	app := s.Handler()
+	runUI(t, s, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/gone" {
+			if err := os.RemoveAll(folder); err != nil {
+				t.Error(err)
+			}
+			return
+		}
+		app.ServeHTTP(w, r)
+	}), "dialogs.js", &hitLog{}, map[string]string{"folder": folder})
+}

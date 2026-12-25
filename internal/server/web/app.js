@@ -19,11 +19,24 @@ async function api(path, opts = {}) {
   return j;
 }
 
-function toast(msg, bad) {
+function toast(msg, bad, undo) {
   const t = $('#toast');
   t.textContent = msg; t.className = bad ? 'bad' : '';
-  clearTimeout(toast.t); toast.t = setTimeout(() => t.className = 'hidden', bad ? 7000 : 2500);
+  if (undo) { const b = document.createElement('button'); b.className = 'small'; b.textContent = 'Undo'; b.onclick = () => { t.className = 'hidden'; undo(); }; t.append(b); }
+  clearTimeout(toast.t); toast.t = setTimeout(() => t.className = 'hidden', undo ? 10000 : bad ? 7000 : 2500);
 }
+// removeItem deletes item from the list that list() returns, and offers to put it back where it was. The list is asked for
+// again then: the project can have been reloaded meanwhile.
+function removeItem(list, item, what, after, back) {
+  const l = list(), i = l.indexOf(item); if (i < 0) return;
+  l.splice(i, 1); save(); after();
+  toast(`Deleted ${what}`, false, () => {
+    const now = list(); if (!now) return toast('It cannot be put back: its project is gone.', true);
+    if (!now.some(x => x === item || (item.id && x.id === item.id))) now.splice(Math.min(i, now.length), 0, item);
+    if (back) back(); save(); after();
+  });
+}
+const quoted = s => { s = String(s || 'Unnamed'); return `“${s.length > 60 ? s.slice(0, 60) + '…' : s}”`; };
 
 // ---------- icons (one consistent 24px stroke set) ----------
 const ICONS = {
@@ -68,7 +81,7 @@ const collapsed = {};
 
 let loaded = false; // nothing is saved before the stored workspace is here: it would be replaced by an empty one
 let saveTimer;
-function save() { if (!loaded) return; clearTimeout(saveTimer); saveTimer = setTimeout(() => { saveTimer = 0; storeWs().catch(e => toast('Save failed: ' + e.message, true)); }, 400); }
+function save() { if (!loaded) return; takeDrafts(); clearTimeout(saveTimer); saveTimer = setTimeout(() => { saveTimer = 0; storeWs().catch(e => toast('Save failed: ' + e.message, true)); }, 400); }
 
 // ---------- several windows ----------
 // Every stored workspace has a version. A save names the one it is based on and is refused if another window has saved
@@ -613,7 +626,7 @@ function renderTreeInner() {
     const sh = kids.lastChild; const addS = document.createElement('button'); addS.className = 'ghost iconbtn'; addS.title = 'New test suite'; addS.innerHTML = icon('plus'); addS.onclick = () => newSuite(p); sh.append(addS);
     if (!(p.suites || []).length) kids.append(div('tree-note', 'No suites yet'));
     for (const su of (p.suites || [])) {
-      const sn = node(icon('checks'), esc(su.name) + ` <span class="badge">${esc(su.cases.length)} case${su.cases.length === 1 ? '' : 's'}</span>`, [['play', 'Run suite', () => runSuite(p, su)], ['copy', 'Duplicate suite', () => duplicateSuite(p, su)], ['trash', 'Delete suite', () => { if (confirm(`Delete test suite "${su.name}"?`)) deleteSuite(p, su); }]], () => openSuite(su.id));
+      const sn = node(icon('checks'), esc(su.name) + ` <span class="badge">${esc(su.cases.length)} case${su.cases.length === 1 ? '' : 's'}</span>`, [['play', 'Run suite', () => runSuite(p, su)], ['copy', 'Duplicate suite', () => duplicateSuite(p, su)], ['trash', 'Delete suite', () => deleteSuite(p, su)]], () => openSuite(su.id));
       if (activeReq === 'suite:' + su.id) sn.classList.add('sel');
       kids.append(sn);
     }
@@ -736,7 +749,12 @@ function removeProject(p) {
   p.requests.forEach(r => { closeTab(r.id, true); closeTab('load:' + r.id, true); }); closeTab('mock:' + p.id, true); (p.suites || []).forEach(x => closeTab('suite:' + x.id, true)); api('mock/stop', { body: { id: p.id } }).catch(() => { });
   ws.projects = ws.projects.filter(x => x !== p); save(); renderTree(); renderEditor();
 }
-function deleteReq(p, r) { closeTab(r.id, true); closeTab('load:' + r.id, true); p.requests = p.requests.filter(x => x !== r); save(); renderTree(); renderEditor(); }
+const projectById = id => ws.projects.find(p => p.id === id);
+function deleteReq(p, r) {
+  closeTab(r.id, true); closeTab('load:' + r.id, true);
+  const steps = (p.suites || []).flatMap(s => s.cases || []).flatMap(c => c.steps || []).filter(s => s.requestId === r.id).length;
+  removeItem(() => projectById(p.id)?.requests, r, `${quoted(r.name)}${steps ? `, which ${plural(steps, 'test step')} used` : ''}`, () => { renderTree(); renderTabs(); renderEditor(); });
+}
 
 // ---------- requests ----------
 function mkRequest(p, s, port, op, name) {
@@ -928,7 +946,9 @@ function pickAttachment(cb) {
     const r = new FileReader(); r.onload = () => cb(f.name, f.type, String(r.result).split(',')[1] || ''); r.readAsDataURL(f);
   }; i.click();
 }
-function attachEditor(host, list, onchange) {
+// The list is stored in owner only once a file is added: looking at a request must not change it.
+function attachEditor(host, owner, onchange) {
+  const list = owner.attachments || [];
   const draw = () => {
     host.innerHTML = '';
     list.forEach((a, i) => {
@@ -945,16 +965,15 @@ function attachEditor(host, list, onchange) {
       host.append(row);
     });
     const b = document.createElement('button'); b.className = 'ghost small'; b.textContent = '+ Add attachment';
-    b.onclick = () => { list.push({ name: 'file' + (list.length + 1), contentType: '', file: '', base64: '' }); onchange(); draw(); }; host.append(b);
+    b.onclick = () => { owner.attachments = list; list.push({ name: 'file' + (list.length + 1), contentType: '', file: '', base64: '' }); onchange(); draw(); }; host.append(b);
   }; draw();
 }
 function attPane(body, r) {
-  r.attachments = r.attachments || [];
   body.innerHTML = `<div class="grid2">${field('Packaging', '<select id="pkg"><option value="">None (plain XML)</option><option value="mtom">MTOM / XOP (multipart/related)</option><option value="swa">SOAP with Attachments (SwA)</option></select>')}
     ${field('Auto-optimize base64', '<div class="check"><input id="thr" type="number" style="width:110px"> characters or more (MTOM; 0 = off)</div>')}</div>
     <p class="muted">Put <code>\${attachment:name}</code> where the binary belongs. MTOM: it must be the whole text of a base64Binary element — it is sent as a binary part with an <code>xop:Include</code> (after any signing/encryption, which see the inline base64 form). SwA: it becomes a <code>cid:</code> reference for your href/swaRef element. Attachments that are not referenced travel as extra parts.</p><div id="atl"></div>`;
   bind(body, r, { pkg: 'packaging', thr: 'mtomThreshold' });
-  attachEditor($('#atl', body), r.attachments, save);
+  attachEditor($('#atl', body), r, save);
 }
 
 function kvTable(host, list, onchange, kp = 'Name', vp = 'Value') {
@@ -1227,28 +1246,43 @@ function kvRo(o) { return '<table class="kv">' + Object.entries(o || {}).sort().
 const mockSt = {};  // projectId -> {status, log, sel, open}
 function openMock(p) { const id = 'mock:' + p.id; if (!openTabs.includes(id)) openTabs.push(id); activeReq = id; renderTree(); renderTabs(); renderEditor(); }
 
+// What the user did not set yet is a draft: a value that becomes part of the project (put) once it is changed and saved.
+// Looking at the mock service does not change the project.
+const drafts = new Map(); // projectId -> path -> {value, was, put}
+function draft(p, path, make, put) {
+  if (!drafts.has(p.id)) drafts.set(p.id, new Map());
+  const of = drafts.get(p.id), fresh = make(), text = JSON.stringify(fresh), d = of.get(path);
+  if (!d || (d.was !== text && JSON.stringify(d.value) === d.was)) of.set(path, { value: fresh, was: text, put });
+  return of.get(path).value;
+}
+function takeDrafts() {
+  for (const [id, of] of drafts) {
+    const p = projectById(id); if (!p) { drafts.delete(id); continue; }
+    for (const [path, d] of of) if (JSON.stringify(d.value) !== d.was) { of.delete(path); d.put(p, d.value); }
+  }
+}
+const mockOf = p => p.mock || draft(p, 'mock', () => ({ bind: '127.0.0.1', port: 0, path: '/', portKey: '', tls: { enabled: false, requireClientCert: false }, ops: {} }), (p, v) => { p.mock = p.mock || v; });
+const ownMock = p => p.mock || (p.mock = mockOf(p));
+const mockPart = (p, key, make) => mockOf(p)[key] || draft(p, 'mock.' + key, make, (p, v) => { ownMock(p)[key] = v; });
 function mockOps(p) {
-  const m = models[p.id];
-  p.mock = p.mock || { bind: '127.0.0.1', port: 0, path: '/', portKey: '', tls: { enabled: false, requireClientCert: false }, ops: {} };
+  const m = models[p.id], mk = mockOf(p);
   const ports = (m.services || []).flatMap(s => (s.ports || []).map(pt => ({ pt, key: `${s.name}/${pt.name}` })));
-  if (!ports.find(x => x.key === p.mock.portKey)) p.mock.portKey = ports[0]?.key || '';
-  const sel = ports.find(x => x.key === p.mock.portKey);
+  const sel = ports.find(x => x.key === mk.portKey) || ports[0];
   const ops = (sel ? (sel.pt.operations || []) : []).map(op => {
-    const key = `${p.mock.portKey}/${op.name}`;
-    let st = p.mock.ops[key];
-    if (!st) st = p.mock.ops[key] = { dispatch: 'match', responses: [{ name: 'Response 1', body: op.oneWay ? '' : op.response, status: op.oneWay ? 202 : 200, delayMs: 0, matchType: '', matchValue: '' }] };
+    const key = `${sel.key}/${op.name}`;
+    const st = (mk.ops || {})[key] || draft(p, 'op ' + key, () => ({ dispatch: 'match', responses: [{ name: 'Response 1', body: op.oneWay ? '' : op.response, status: op.oneWay ? 202 : 200, delayMs: 0, matchType: '', matchValue: '' }] }), (p, v) => { const mk = ownMock(p); (mk.ops = mk.ops || {})[key] = v; });
     return { op, key, st };
   });
   return { ports, ops, sel };
 }
 function mockConfig(p) {
-  const { ops } = mockOps(p);
+  const { ops } = mockOps(p), mk = mockOf(p);
   return {
-    id: p.id, bind: p.mock.bind || '127.0.0.1', port: +p.mock.port || 0, path: p.mock.path || '/', tls: p.mock.tls,
-    sign: (() => { const m = p.mock.sign; if (!m) return undefined; const sg = !!m.enabled && (!!m.signBody || !!m.signTimestamp), en = !!m.encrypt;
+    id: p.id, bind: mk.bind || '127.0.0.1', port: +mk.port || 0, path: mk.path || '/', tls: mk.tls,
+    sign: (() => { const m = mk.sign; if (!m) return undefined; const sg = !!m.enabled && (!!m.signBody || !!m.signTimestamp), en = !!m.encrypt;
       if (!sg && !en) return undefined;
       return { ...m, sign: sg, timestamp: !!m.enabled && !!m.signTimestamp, signBody: sg && !!m.signBody, signTimestamp: sg && !!m.signTimestamp, encrypt: en, encryptBody: en, encryptFirst: false }; })(),
-    decrypt: p.mock.decrypt && p.mock.decrypt.enabled ? p.mock.decrypt : undefined,
+    decrypt: mk.decrypt && mk.decrypt.enabled ? mk.decrypt : undefined,
     routes: ops.map(({ op, key, st }) => ({ opKey: key, action: op.action, inputNs: op.inputNs, inputName: op.inputName, dispatch: st.dispatch, expression: st.expression, defaultResponse: st.defaultResponse, responses: st.responses.map(r => ({ ...r, status: +r.status || 200, delayMs: +r.delayMs || 0 })) })),
   };
 }
@@ -1259,9 +1293,10 @@ function mockChanged(p) {
 }
 async function startMock(p, hot) {
   const st = mockSt[p.id] = mockSt[p.id] || { status: {}, log: [] };
-  try { st.status = await api('mock/start', { body: mockConfig(p) }); pollMock(p); if (!hot) toast('Mock listening on ' + st.status.url); }
+  const url = st.status.url;
+  try { st.status = await api('mock/start', { body: mockConfig(p) }); pollMock(p); if (!hot || st.status.url !== url) toast('Mock listening on ' + st.status.url); }
   catch (e) { toast('Mock: ' + e.message, true); }
-  renderTree(); renderTabs(); if (!hot && activeReq === 'mock:' + p.id) renderEditor();
+  renderTree(); renderTabs(); if ((!hot || st.status.url !== url) && activeReq === 'mock:' + p.id) renderEditor();
 }
 async function stopMock(p) {
   const st = mockSt[p.id] = mockSt[p.id] || { status: {}, log: [] };
@@ -1272,7 +1307,7 @@ function pollMock(p) {
   const st = mockSt[p.id]; if (st.timer) return;
   st.timer = setInterval(async () => {
     if (!st.status.running) { clearInterval(st.timer); st.timer = 0; return; }
-    try { const r = await api('mock/status?id=' + encodeURIComponent(p.id)); st.log = r.log; st.status = r.status; if (activeReq === 'mock:' + p.id) renderMockLog(p); } catch (e) { }
+    try { const r = await api('mock/status?id=' + encodeURIComponent(p.id)); st.log = r.log; st.status = r.status; if (activeReq === 'mock:' + p.id) renderMockLog(p, true); } catch (e) { }
   }, 1200);
 }
 
@@ -1283,7 +1318,7 @@ function renderMock(p, ed) {
   if (!models[p.id]) { ed.innerHTML = '<div class="empty">Loading WSDL…</div>'; return; }
   const { ports, ops, sel } = mockOps(p);
   const st = mockSt[p.id] = mockSt[p.id] || { status: {}, log: [] };
-  const mk = p.mock, run = !!st.status.running;
+  const mk = mockOf(p), run = !!st.status.running;
   if (!st.sel || !ops.find(o => o.key === st.sel.key)) st.sel = ops[0] ? { key: ops[0].key, i: 0 } : null;
   ed.innerHTML = '';
   const bar = div('urlbar');
@@ -1293,9 +1328,10 @@ function renderMock(p, ed) {
     <label class="check"><input type="checkbox" id="mtls"> HTTPS</label>
     <button id="mtog" class="${run ? 'danger' : 'primary'}">${run ? icon('stop') + ' Stop' : icon('play') + ' Start'}</button>`;
   ed.append(bar);
-  $('#mport', bar).value = mk.portKey; $('#mport', bar).onchange = e => { mk.portKey = e.target.value; st.sel = null; mockChanged(p); renderEditor(); };
+  $('#mport', bar).value = sel?.key || ''; $('#mport', bar).onchange = e => { mk.portKey = e.target.value; st.sel = null; mockChanged(p); renderEditor(); };
   bind(bar, mk, { mbind: 'bind', mport2: 'port', mpath: 'path' });
-  for (const id of ['mbind', 'mport2', 'mpath']) $('#' + id, bar).addEventListener('change', () => { if (run) toast('Bind/port changes apply after restart'); });
+  for (const id of ['mbind', 'mport2']) $('#' + id, bar).addEventListener('change', () => { if (run) toast('Bind/port changes apply after restart'); });
+  $('#mpath', bar).addEventListener('change', () => mockChanged(p));
   $('#mtls', bar).checked = !!mk.tls.enabled; $('#mtls', bar).onchange = e => { mk.tls.enabled = e.target.checked; save(); renderEditor(); };
   $('#mtog', bar).onclick = () => run ? stopMock(p) : startMock(p);
 
@@ -1371,10 +1407,10 @@ function renderMock(p, ed) {
   // response editor
   const cur = st.sel && ops.find(o => o.key === st.sel.key);
   const resp = cur && cur.st.responses[st.sel.i];
-  mk.sign = mk.sign || { keyRef: 'bst' }; mk.decrypt = mk.decrypt || {};
-  const secOn = mk.tls.enabled || mk.sign.enabled || mk.decrypt.enabled || mk.sign.encrypt;
+  const sign = mockPart(p, 'sign', () => ({ keyRef: 'bst' })), dec = mockPart(p, 'decrypt', () => ({}));
+  const secOn = mk.tls.enabled || sign.enabled || dec.enabled || sign.encrypt;
   st.tab = st.tab || 'resp';
-  right.append(subTabs([['resp', resp ? esc(resp.name) : 'Response'], ['sec', 'Security', secOn ? '<span class="dot" title="On"></span>' : '']], st.tab, k => { st.tab = k; renderEditor(); }));
+  right.append(subTabs([['resp', resp ? resp.name : 'Response'], ['sec', 'Security', secOn ? '<span class="dot" title="On"></span>' : '']], st.tab, k => { st.tab = k; renderEditor(); }));
   if (st.tab === 'sec') {
     const sb = div('body'); right.append(sb);
     const restart = () => { if (run) toast('TLS changes apply after restart'); };
@@ -1396,18 +1432,18 @@ function renderMock(p, ed) {
         ${field('Client certificate', '<input id="mec" placeholder="client.crt"><div class="help">The response Body is encrypted for this certificate.</div>')}</div>`, 'men')}
       </div>`;
     bind(sb, mk.tls, { mtls2: 'enabled', tc: 'certFile', tk: 'keyFile', tkp: 'keyPassword', trq: 'requireClientCert', tca: 'clientCaFile' });
-    bind(sb, mk.sign, { mse: 'enabled', msb: 'signBody', mst: 'signTimestamp', mscf: 'signCertFile', mskf: 'signKeyFile', mskp: 'signKeyPassword', msk: 'keyRef', men: 'encrypt', mec: 'encryptCertFile' });
-    bind(sb, mk.decrypt, { mde: 'enabled', mdc: 'certFile', mdk: 'keyFile', mdkp: 'keyPassword' });
+    bind(sb, sign, { mse: 'enabled', msb: 'signBody', mst: 'signTimestamp', mscf: 'signCertFile', mskf: 'signKeyFile', mskp: 'signKeyPassword', msk: 'keyRef', men: 'encrypt', mec: 'encryptCertFile' });
+    bind(sb, dec, { mde: 'enabled', mdc: 'certFile', mdk: 'keyFile', mdkp: 'keyPassword' });
     for (const id of ['mtls2', 'tc', 'tk', 'trq', 'tca']) $('#' + id, sb).addEventListener('change', restart);
     $('#mtls2', sb).addEventListener('change', () => { const c = $('#mtls', bar); if (c) c.checked = mk.tls.enabled; });
     for (const id of ['mse', 'msb', 'mst', 'mscf', 'mskf', 'msk', 'mde', 'mdc', 'mdk', 'men', 'mec']) $('#' + id, sb).addEventListener('change', () => mockChanged(p));
-    $('#mse', sb).addEventListener('change', e => { if (e.target.checked && mk.sign.signBody === undefined) { mk.sign.signBody = true; $('#msb', sb).checked = true; save(); } });
+    $('#mse', sb).addEventListener('change', e => { if (e.target.checked && sign.signBody === undefined) { sign.signBody = true; $('#msb', sb).checked = true; save(); } });
     const fn = x => x ? x.split(/[\\/]/).pop() : '';
     wireFolds(sb, {
       'mock.tls': on => on ? joinOn(mk.tls.certFile ? fn(mk.tls.certFile) : 'self-signed', mk.tls.requireClientCert && 'client certificate required') : 'Off: plain HTTP',
-      'mock.sign': on => on ? joinOn([mk.sign.signBody && 'Body', mk.sign.signTimestamp && 'Timestamp'].filter(Boolean).join(', ') || 'nothing selected', fn(mk.sign.signCertFile) || 'no certificate') : 'Off',
-      'mock.dec': on => on ? (fn(mk.decrypt.certFile) || 'no certificate') : 'Off',
-      'mock.enc': on => on ? (fn(mk.sign.encryptCertFile) || 'no client certificate') : 'Off',
+      'mock.sign': on => on ? joinOn([sign.signBody && 'Body', sign.signTimestamp && 'Timestamp'].filter(Boolean).join(', ') || 'nothing selected', fn(sign.signCertFile) || 'no certificate') : 'Off',
+      'mock.dec': on => on ? (fn(dec.certFile) || 'no certificate') : 'Off',
+      'mock.enc': on => on ? (fn(sign.encryptCertFile) || 'no client certificate') : 'Off',
     });
   }
   else if (!resp) { right.append(div('empty', 'Select a response.')); }
@@ -1423,9 +1459,8 @@ function renderMock(p, ed) {
       </div><div style="margin-top:8px;display:flex;gap:6px"><button id="fmt" class="ghost small">Format</button><button id="rst" class="ghost small">Reset to sample</button><button id="del" class="ghost small danger">Delete response</button>
       ${os.dispatch === 'match' ? '<span class="muted">Conditions are tried top to bottom. A response used “always” answers when none of them fits.</span>' : ''}</div>`;
     right.append(head);
-    resp.attachments = resp.attachments || [];
     bind(head, resp, { rn: 'name', rs: 'status', rd: 'delayMs', mt: 'matchType', mv: 'matchValue', expected:'expected', rpk: 'packaging' });
-    attachEditor($('#ratt', head), resp.attachments, () => mockChanged(p)); bind(head, os, { dp: 'dispatch', expression:'expression', fallback:'defaultResponse' });
+    attachEditor($('#ratt', head), resp, () => mockChanged(p)); bind(head, os, { dp: 'dispatch', expression:'expression', fallback:'defaultResponse' });
     for (const id of ['rn', 'rs', 'rd', 'mt', 'mv', 'dp', 'rpk','expected','expression','fallback']) $('#' + id, head)?.addEventListener('change', () => { mockChanged(p); if (['rn','rs','dp','mt'].includes(id)) renderEditor(); });
     const bd = div('body flush'); right.append(bd);
     const xe = xmlEditor(bd, resp.body, v => { resp.body = v; mockChanged(p); });
@@ -1437,9 +1472,12 @@ function renderMock(p, ed) {
   ed.append(lg); renderMockLog(p);
 }
 
-function renderMockLog(p) {
+function renderMockLog(p, polled) {
   const lg = $('#mlog'); if (!lg) return;
-  const st = mockSt[p.id];
+  const st = mockSt[p.id], sel = getSelection(), text = JSON.stringify(st.log);
+  // the text someone is selecting, to copy it, stays as it is
+  if (polled && (lg.shown === text || (!sel.isCollapsed && lg.contains(sel.anchorNode)))) return;
+  lg.shown = text;
   const keep = lg.querySelector('.body')?.scrollTop || 0;
   lg.innerHTML = '';
   lg.append(subTabs([['x', `Request log (${st.log.length})`]], 'x', () => { }, '<button class="ghost small" id="lclr">Clear</button>'));
@@ -1470,7 +1508,7 @@ function newSuite(p) {
   p.suites.push(su); save(); openSuite(su.id);
 }
 function openSuite(id) { const t = 'suite:' + id; if (!openTabs.includes(t)) openTabs.push(t); activeReq = t; renderTree(); renderTabs(); renderEditor(); }
-function deleteSuite(p, su) { closeTab('suite:' + su.id, true); p.suites = p.suites.filter(x => x !== su); save(); renderTree(); renderTabs(); renderEditor(); }
+function deleteSuite(p, su) { closeTab('suite:' + su.id, true); removeItem(() => projectById(p.id) && (projectById(p.id).suites ??= []), su, quoted(su.name), () => { renderTree(); renderTabs(); renderEditor(); }); }
 
 function flushPending() { // best effort: keepalive requests survive page unload (limited to ~64 KB)
   if (!unsaved()) return;
@@ -1560,7 +1598,7 @@ function renderSuite(p, su, ed) {
   left.append(subTabs([['x', 'Test cases']], 'x', () => { }));
   const lb = div('body'); left.append(lb);
   su.cases.forEach((c, i) => {
-    const n = node(`<input type="checkbox" ${c.disabled ? '' : 'checked'} style="width:auto" title="Enabled">`, esc(c.name) + (c.data ? ' <span class="badge">data</span>' : ''), [['▶', 'Run this case', () => runSuite(p, su, c.id)], ['↑', 'Move up', () => { if (i) { [su.cases[i - 1], su.cases[i]] = [su.cases[i], su.cases[i - 1]]; save(); renderEditor(); } }], ['⧉', 'Duplicate case', () => { const d = cloneCase(c); d.name = copyName(c.name, su.cases.map(x => x.name)); su.cases.splice(i + 1, 0, d); st.selCase = d.id; save(); renderEditor(); }], ['✕', 'Delete case', () => { if (confirm(`Delete case "${c.name}"?`)) { su.cases.splice(i, 1); save(); renderEditor(); } }]], () => { st.selCase = c.id; st.selStep = null; renderEditor(); });
+    const n = node(`<input type="checkbox" ${c.disabled ? '' : 'checked'} style="width:auto" title="Enabled">`, esc(c.name) + (c.data ? ' <span class="badge">data</span>' : ''), [['▶', 'Run this case', () => runSuite(p, su, c.id)], ['↑', 'Move up', () => { if (i) { [su.cases[i - 1], su.cases[i]] = [su.cases[i], su.cases[i - 1]]; save(); renderEditor(); } }], ['⧉', 'Duplicate case', () => { const d = cloneCase(c); d.name = copyName(c.name, su.cases.map(x => x.name)); su.cases.splice(i + 1, 0, d); st.selCase = d.id; save(); renderEditor(); }], ['✕', 'Delete case', () => removeItem(() => findSuite(su.id)?.su.cases, c, quoted(c.name), renderEditor)]], () => { st.selCase = c.id; st.selStep = null; renderEditor(); });
     if (c.id === st.selCase) n.classList.add('sel');
     n.querySelector('input').onclick = e => { e.stopPropagation(); c.disabled = !e.target.checked; save(); };
     lb.append(n);
@@ -1603,7 +1641,7 @@ function renderSteps(p, su, cs, st, host) {
   cs.steps.forEach((s, i) => {
     const label = s.type === 'callback' ? 'Wait for callback' : s.type === 'goto' ? '↪ Conditional goto' : s.type === 'call' ? `Run case: ${esc(su.cases.find(x => x.id === s.caseId)?.name || 'choose a case')}` : s.type === 'delay' ? `⏱ Delay ${esc(s.delayMs || 0)} ms` : s.type === 'set' ? '≔ Set variables' : s.type === 'script' ? `<span class="badge acc">JS</span> ${esc(s.name || 'Script')}` : `✉ ${esc(s.name || reqName(s.requestId))}`;
     const n = node(`<input type="checkbox" ${s.disabled ? '' : 'checked'} style="width:auto">`, label + (s.extract && s.extract.length ? ` <span class="badge">${esc(s.extract.length)} extract</span>` : ''),
-      [['↑', 'Up', () => { if (i) { [cs.steps[i - 1], cs.steps[i]] = [cs.steps[i], cs.steps[i - 1]]; save(); renderEditor(); } }], ['↓', 'Down', () => { if (i < cs.steps.length - 1) { [cs.steps[i + 1], cs.steps[i]] = [cs.steps[i], cs.steps[i + 1]]; save(); renderEditor(); } }], ['✕', 'Remove', () => { cs.steps.splice(i, 1); save(); renderEditor(); }]],
+      [['↑', 'Up', () => { if (i) { [cs.steps[i - 1], cs.steps[i]] = [cs.steps[i], cs.steps[i - 1]]; save(); renderEditor(); } }], ['↓', 'Down', () => { if (i < cs.steps.length - 1) { [cs.steps[i + 1], cs.steps[i]] = [cs.steps[i], cs.steps[i + 1]]; save(); renderEditor(); } }], ['✕', 'Remove', () => removeItem(() => findSuite(su.id)?.su.cases.find(x => x.id === cs.id)?.steps, s, 'the step', renderEditor)]],
       () => { st.selStep = st.selStep === s.id ? null : s.id; renderEditor(); });
     n.querySelector('input').onclick = e => { e.stopPropagation(); s.disabled = !e.target.checked; save(); };
     if (s.id === st.selStep) n.classList.add('sel');
@@ -2038,7 +2076,9 @@ function wireUpload(c) {
   z.ondrop = async e => { e.preventDefault(); z.classList.remove('over'); uploadWsdlFiles(await droppedFiles(e.dataTransfer), c); };
 }
 
-function editProject(p, forceNew) {
+// typed holds what is in the fields when the dialog comes back from the connection profiles. The project itself only
+// changes with Save.
+function editProject(p, forceNew, typed) {
   const isNew = !p || !!forceNew;
   p = p || { id: uid(), name: '', source: '', profileId: '', requests: [] };
   if (p.raw) return modal(`<h3>Edit raw project</h3><div class="grid2">${field('Name', '<input id="n">')}${field('Connection profile', '<select id="pr"></select>')}</div><p class="muted">Applies TLS / mTLS / proxy settings to every request in this project, including suites and load tests.</p><div class="row"><button id="cancel">Cancel</button><button id="ok" class="primary">Save</button></div>`, c => {
@@ -2053,21 +2093,22 @@ function editProject(p, forceNew) {
     ${field('…or paste WSDL XML', '<textarea id="x" placeholder="&lt;wsdl:definitions …"></textarea>')}
     </div><p class="muted">The connection profile holds the client certificate (mTLS), trusted CAs and proxy. It is used to load the WSDL and for every request in this project; a single request can pick a different one from the selector next to its URL.</p>
     <div class="row"><button id="cancel">Cancel</button><button id="ok" class="primary">${isNew ? 'Load' : 'Save'}</button></div>`, c => {
-    const pasted = p.source.trim().startsWith('<');
-    $('#n', c).value = p.name; $('#s', c).value = pasted ? '' : p.source; $('#x', c).value = pasted ? p.source : ''; $('#pr', c).innerHTML = profileOptions(p.profileId);
+    const now = { name: p.name, source: p.source || '', profileId: p.profileId, ...typed }, pasted = now.source.trim().startsWith('<');
+    $('#n', c).value = now.name; $('#s', c).value = pasted ? '' : now.source; $('#x', c).value = pasted ? now.source : ''; $('#pr', c).innerHTML = profileOptions(now.profileId);
     $('#cancel', c).onclick = closeModal;
     if ($('#impLink', c)) $('#impLink', c).onclick = e => { e.preventDefault(); importProject(); };
     wireUpload(c);
     $('#mp', c).onclick = () => { // keep what was typed, manage profiles, then come back to this dialog
       const x = $('#x', c).value.trim(), s = $('#s', c).value.trim();
-      p.name = $('#n', c).value.trim(); p.source = x || s; p.profileId = $('#pr', c).value;
-      editProfiles({ id: p.profileId, url: /^https?:/i.test(s) ? s : '', onDone: id => { if (id) p.profileId = id; editProject(p, isNew); } });
+      const typed = { name: $('#n', c).value.trim(), source: x || s, profileId: $('#pr', c).value };
+      editProfiles({ id: typed.profileId, url: /^https?:/i.test(s) ? s : '', onDone: id => editProject(p, isNew, { ...typed, profileId: id || (ws.profiles.some(x => x.id === typed.profileId) ? typed.profileId : '') }) });
     };
     $('#ok', c).onclick = () => {
       const x = $('#x', c).value.trim(), s = $('#s', c).value.trim();
+      if (!x && !s) return toast('Enter a WSDL location or paste XML', true);
+      const was = { name: p.name, source: p.source, profileId: p.profileId };
       p.source = x || s; p.name = $('#n', c).value.trim() || (x ? 'Pasted WSDL' : s.split(/[\\/]/).pop().replace(/\?.*$/, '')) || 'Project'; p.profileId = $('#pr', c).value;
-      if (!p.source) return toast('Enter a WSDL location or paste XML', true);
-      if (!reviewSource(p)) return;
+      if (!reviewSource(p)) { Object.assign(p, was); return; }
       if (isNew) { p.workspace = curWs(); ws.projects.push(p); } save(); closeModal(); loadModel(p, true);
     };
   });
@@ -2121,11 +2162,11 @@ function movedDialog(p, { review, moved }) {
 
 function projectFileDialog(p) {
   const st = linkStatus[p.id];
-  const stateText = !p.file ? '' : !st ? 'Checking…' : st.state === 'ok' ? 'Up to date' : st.state === 'changed' ? 'Changed outside SoapDeck (for example a git pull). Reload to take those changes; until then SoapDeck does not write to the folder.' : st.state === 'missing' ? 'The folder is gone. Save again to recreate it, or unlink.' : 'Writing failed: ' + esc(st.message || '');
+  const stateText = !p.file ? '' : !st ? 'Checking…' : st.state === 'ok' ? 'Up to date' : st.state === 'changed' ? 'Changed outside SoapDeck (for example a git pull). Reload to take those changes; until then SoapDeck does not write to the folder.' : st.state === 'missing' ? 'The folder is gone, so nothing is saved to it. Create it again, or unlink the project.' : 'Writing failed: ' + esc(st.message || '');
   modal(`<h3>Project file · ${esc(p.name)}</h3>
     <div class="section">Folder (for git)</div>
     ${p.file ? `<p>Saved to <code>${esc(p.file)}</code> on every change.</p><p class="${st && st.state !== 'ok' ? 'warn' : 'muted'}">${stateText}</p>
-      <div class="inline-btns"><button id="pfReload" ${st && st.state === 'changed' ? 'class="primary"' : ''}>${icon('refresh')} Reload from folder</button><button id="pfUnlink">Unlink</button></div>`
+      <div class="inline-btns">${st && st.state === 'missing' ? `<button id="pfAgain" class="primary">${icon('folder')} Create the folder again</button>` : ''}<button id="pfReload" ${st && st.state === 'missing' ? 'disabled' : st && st.state === 'changed' ? 'class="primary"' : ''}>${icon('refresh')} Reload from folder</button><button id="pfUnlink">Unlink</button></div>`
     : `<p class="muted">SoapDeck writes the project to the folder (<code>soapdeck.json</code>, one <code>.xml</code> file per request body, and copies of local WSDL files) and keeps it up to date on every change. Commit the folder to git; teammates import it the same way. Passwords and private keys are never written.</p>
       ${field('Folder', '<div style="display:flex;gap:8px"><input id="pfPath" placeholder="C:/work/my-service-soapdeck" style="flex:1"><button id="pfSave" class="primary">Save to folder</button></div>')}`}
     <div class="section">Single file</div>
@@ -2140,20 +2181,24 @@ function projectFileDialog(p) {
       try { const r = await api('project/export', { body: body('bundle') }); download(r.name, r.content); out.innerHTML = secretsNote(r.secretsRemoved) + (r.warnings || []).map(w => `<div class="warn">${esc(w)}</div>`).join(''); }
       catch (e) { toast(e.message, true); }
     };
+    const saveTo = async path => {
+      try {
+        const r = await api('project/export', { body: { ...body('folder'), path } });
+        p.file = r.path; await flushSave(); await refreshLinkStatus(); renderTree();
+        projectFileDialog(p); $('#pfOut').innerHTML = `<div class="ok">Saved to ${esc(r.path)}</div>` + secretsNote(r.secretsRemoved) + (r.warnings || []).map(w => `<div class="warn">${esc(w)}</div>`).join('');
+      } catch (e) { toast(e.message, true); }
+    };
     if (p.file) {
       $('#pfUnlink', c).onclick = () => { delete p.file; delete linkStatus[p.id]; save(); renderTree(); closeModal(); toast('Unlinked. The folder was left as it is.'); };
       $('#pfReload', c).onclick = () => reloadProject(p);
+      if ($('#pfAgain', c)) $('#pfAgain', c).onclick = () => saveTo(p.file);
       const shown = $('#pfReload', c); // once the state is known, unless this dialog is closed or replaced by then
       if (!st) refreshLinkStatus().then(() => { if (linkStatus[p.id] && shown.isConnected && !$('#modal').classList.contains('hidden')) projectFileDialog(p); });
     } else {
-      $('#pfSave', c).onclick = async () => {
+      $('#pfSave', c).onclick = () => {
         const path = $('#pfPath', c).value.trim().replace(/^"|"$/g, '');
         if (!path) return toast('Enter a folder path', true);
-        try {
-          const r = await api('project/export', { body: { ...body('folder'), path } });
-          p.file = r.path; await flushSave(); await refreshLinkStatus(); renderTree();
-          projectFileDialog(p); $('#pfOut').innerHTML = `<div class="ok">Saved to ${esc(r.path)}</div>` + secretsNote(r.secretsRemoved) + (r.warnings || []).map(w => `<div class="warn">${esc(w)}</div>`).join('');
-        } catch (e) { toast(e.message, true); }
+        saveTo(path);
       };
     }
   });
@@ -2268,15 +2313,16 @@ async function probeTls(host, prof, url, onChange) {
 
 function editProfiles(opts = {}) {
   let cur = ws.profiles.find(x => x.id === opts.id) || ws.profiles[0] || null;
+  let chosen = !!cur && cur.id === opts.id; // whoever only looks at the first profile has not chosen it
   const draw = () => modal(`<h3>Connections and certificates</h3>
    <p class="muted" style="margin-top:-6px">A connection profile holds the client certificate, trusted CAs, proxy and timeout. Pick one per project, or per request next to its URL.</p>
    <div class="row-inline" style="margin-bottom:var(--s4)"><select id="sel" style="flex:1" aria-label="Profile"></select><button id="new">${icon('plus')} New profile</button><button id="del" class="danger ghost">Delete</button></div>
    <div id="form"></div><div class="row"><button id="close" class="primary">Done</button></div>`, c => {
     const sel = $('#sel', c); sel.innerHTML = ws.profiles.map(x => `<option value="${esc(x.id)}" ${cur && x.id === cur.id ? 'selected' : ''}>${esc(x.name)}</option>`).join('') || '<option>(no profiles)</option>';
-    sel.onchange = () => { cur = ws.profiles.find(x => x.id === sel.value); draw(); };
-    $('#new', c).onclick = () => { cur = { id: uid(), name: 'Profile ' + (ws.profiles.length + 1), tls: { minVersion: '1.2' }, proxy: '', timeoutSec: 60 }; ws.profiles.push(cur); save(); draw(); };
-    $('#del', c).onclick = () => { if (!cur || !confirm('Delete this profile?')) return; ws.profiles = ws.profiles.filter(x => x !== cur); ws.projects.forEach(p => { if (p.profileId === cur.id) p.profileId = ''; }); cur = ws.profiles[0] || null; save(); draw(); };
-    $('#close', c).onclick = () => { closeModal(); renderTree(); opts.onDone && opts.onDone(cur && cur.id); };
+    sel.onchange = () => { cur = ws.profiles.find(x => x.id === sel.value); chosen = true; draw(); };
+    $('#new', c).onclick = () => { cur = { id: uid(), name: 'Profile ' + (ws.profiles.length + 1), tls: { minVersion: '1.2' }, proxy: '', timeoutSec: 60 }; ws.profiles.push(cur); chosen = true; save(); draw(); };
+    $('#del', c).onclick = () => { if (!cur || !confirm('Delete this profile?')) return; ws.profiles = ws.profiles.filter(x => x !== cur); ws.projects.forEach(p => { if (p.profileId === cur.id) p.profileId = ''; }); cur = ws.profiles[0] || null; chosen = false; save(); draw(); };
+    $('#close', c).onclick = () => { closeModal(); renderTree(); opts.onDone && opts.onDone(chosen && cur ? cur.id : ''); };
     const f = $('#form', c);
     if (!cur) { f.innerHTML = '<div class="muted">Create a profile to configure client certificates, custom CAs and proxies.</div>'; return; }
     const T0 = cur.tls || {};
@@ -2390,12 +2436,17 @@ function editEnvs() {
     modal(`<h3>Environments &amp; variables</h3><div style="display:flex;gap:8px;margin-bottom:10px"><select id="sel" style="flex:1"></select><input id="nm" style="flex:1" placeholder="name"><button id="new">+ New</button><button id="del" class="danger">Delete</button></div>
       ${ws.workspaces.length > 1 ? '<label class="check" style="margin-bottom:10px"><input type="checkbox" id="shr"> Shared by all workspaces</label>' : ''}<div id="kv"></div><p class="muted">Use <code>\${name}</code> in endpoints, bodies, headers, credentials and file paths. Built-ins: <code>\${=uuid}</code> <code>\${=now}</code> <code>\${=date}</code> <code>\${=epoch}</code></p>
       <div class="row"><button id="close" class="primary">Done</button></div>`, c => {
+      c.classList.add('envs');
       const sel = $('#sel', c); sel.innerHTML = envs.map(e => `<option value="${esc(e.id)}" ${e.id === env.id ? 'selected' : ''}>${esc(e.name)}</option>`).join('');
       const shr = $('#shr', c); if (shr) { shr.checked = !env.workspace; shr.onchange = () => { if (shr.checked) delete env.workspace; else env.workspace = curWs(); save(); }; }
       sel.onchange = () => { ws.activeEnv = sel.value; save(); renderEnvSel(); draw(); };
       $('#nm', c).value = env.name; $('#nm', c).oninput = e => { env.name = e.target.value; sel.selectedOptions[0].textContent = env.name; save(); renderEnvSel(); };
       $('#new', c).onclick = () => { const e = { id: uid(), name: 'Env ' + (envs.length + 1), vars: {}, workspace: curWs() }; ws.envs.push(e); ws.activeEnv = e.id; save(); renderEnvSel(); draw(); };
-      $('#del', c).onclick = () => { if (envs.length < 2) return; ws.envs = ws.envs.filter(e => e !== env); ws.activeEnv = visEnvs()[0].id; save(); renderEnvSel(); draw(); };
+      $('#del', c).disabled = envs.length < 2;
+      $('#del', c).onclick = () => {
+        ws.activeEnv = envs.find(e => e !== env).id;
+        removeItem(() => ws.envs, env, quoted(env.name), () => { renderEnvSel(); if ($('#modalCard').classList.contains('envs') && !$('#modal').classList.contains('hidden')) draw(); }, () => { ws.activeEnv = env.id; });
+      };
       $('#close', c).onclick = closeModal;
       const list = Object.entries(env.vars).map(([k, v]) => ({ k, v }));
       const sync = () => { env.vars = {}; list.forEach(r => { if (r.k) env.vars[r.k] = r.v; }); save(); };
