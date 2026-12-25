@@ -1902,7 +1902,8 @@ function projectFileDialog(p) {
     if (p.file) {
       $('#pfUnlink', c).onclick = () => { delete p.file; delete linkStatus[p.id]; save(); renderTree(); closeModal(); toast('Unlinked. The folder was left as it is.'); };
       $('#pfReload', c).onclick = () => reloadProject(p);
-      if (!st) refreshLinkStatus().then(() => { if (linkStatus[p.id]) projectFileDialog(p); });
+      const shown = $('#pfReload', c); // once the state is known, unless this dialog is closed or replaced by then
+      if (!st) refreshLinkStatus().then(() => { if (linkStatus[p.id] && shown.isConnected && !$('#modal').classList.contains('hidden')) projectFileDialog(p); });
     } else {
       $('#pfSave', c).onclick = async () => {
         const path = $('#pfPath', c).value.trim().replace(/^"|"$/g, '');
