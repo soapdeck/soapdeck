@@ -52,8 +52,8 @@ func TestPooledEnginesAreIndependent(t *testing.T) {
 
 // The time limit is for the query itself, not for waiting until a processor is free.
 func TestWaitingDoesNotCountAsQueryTime(t *testing.T) {
-	doc := "<r>" + strings.Repeat("<v>1</v>", 300) + "</r>"
-	const expr = "sum(for $i in 1 to 4 return count(//v[. = 1]))"
+	doc := "<r>" + strings.Repeat("<v>1</v>", 100) + "</r>" // a short query: far below the limit on a slow machine too
+	const expr = "count(//v[. = 1])"
 	if _, err := Eval(doc, expr, "xpath"); err != nil { // loads the engine
 		t.Fatal(err)
 	}
@@ -62,7 +62,7 @@ func TestWaitingDoesNotCountAsQueryTime(t *testing.T) {
 		t.Fatal(err)
 	}
 	one := time.Since(start)
-	n := min(int(3*time.Second/one)*runtime.GOMAXPROCS(0), 400) // 3 seconds of work for every processor
+	n := min(int(3*time.Second/one)*runtime.GOMAXPROCS(0), 2000) // 3 seconds of work for every processor
 	var wg sync.WaitGroup
 	errs := make(chan error, n)
 	for range n {
@@ -73,6 +73,7 @@ func TestWaitingDoesNotCountAsQueryTime(t *testing.T) {
 		})
 	}
 	wg.Wait()
+	t.Logf("%d queries, one alone takes %v", n, one)
 	if len(errs) > 0 {
 		t.Fatalf("%d of %d queries failed (one alone takes %v): %v", len(errs), n, one, <-errs)
 	}
