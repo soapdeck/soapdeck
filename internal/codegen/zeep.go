@@ -242,7 +242,7 @@ func (p *prep) pyZeep() (string, error) {
 	}
 	for _, h := range p.headers {
 		if _, ok := extra[h[0]]; ok {
-			l.add("session.headers[%s] = %s", pyq(h[0]), pyq(h[1]))
+			l.add("session.headers[%s] = %s", pyq(h[0]), pyHeader(h[1]))
 		}
 	}
 	l.add("")
