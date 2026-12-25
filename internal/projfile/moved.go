@@ -238,7 +238,7 @@ func protection(pr map[string]any) string {
 	var out []string
 	for k, v := range pr { // keys in any letter case, the way the profile itself is read
 		if p, _ := v.(string); strings.EqualFold(k, "proxy") && strings.TrimSpace(p) != "" && p != "none" {
-			out = append(out, "through the proxy "+readable(p))
+			out = append(out, "through the proxy "+readable(secrets.StripText("proxy", p)))
 		}
 		tls, _ := v.(map[string]any)
 		if !strings.EqualFold(k, "tls") {

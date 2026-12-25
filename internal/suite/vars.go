@@ -115,8 +115,9 @@ func ApplyVars(r soapclient.Request, v map[string]string) soapclient.Request {
 	} else {
 		r.Body = Substitute(r.Body, v)
 	}
-	r.Security.WSAReplyTo = Substitute(r.Security.WSAReplyTo, v)
-	r.Security.WSAAction = Substitute(r.Security.WSAAction, v)
+	for _, p := range []*string{&r.Security.WSAAction, &r.Security.WSAFrom, &r.Security.WSAReplyTo, &r.Security.WSAFaultTo, &r.Security.WSAMessageID, &r.Security.WSARelatesTo} {
+		*p = Substitute(*p, v)
+	}
 	r.Proxy = Substitute(r.Proxy, v)
 	r.Auth.Domain = Substitute(r.Auth.Domain, v)
 	h := map[string]string{}

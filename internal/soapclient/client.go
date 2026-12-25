@@ -2,6 +2,9 @@ package soapclient
 
 import (
 	"bytes"
+	"compress/flate"
+	"compress/gzip"
+	"compress/zlib"
 	"context"
 	"crypto/tls"
 	"encoding/base64"
@@ -85,6 +88,77 @@ type Response struct {
 
 const maxResponse = 64 << 20
 
+// readReply reads a whole reply. A cut one would look like what the service sent.
+func readReply(r io.Reader) ([]byte, error) {
+	data, err := io.ReadAll(io.LimitReader(r, maxResponse+1))
+	if err == nil && len(data) > maxResponse {
+		err = fmt.Errorf("the reply is over %d MB, the most SoapDeck reads", maxResponse>>20)
+	}
+	return data, err
+}
+
+// decompress undoes the Content-Encoding of a reply. Go's client does it for gzip alone, and not when the request has its
+// own Accept-Encoding header.
+func decompress(data []byte, codings string) ([]byte, error) {
+	list := strings.Split(strings.ToLower(codings), ",")
+	for i := len(list) - 1; i >= 0; i-- {
+		var r io.Reader
+		var err error
+		switch coding := strings.TrimSpace(list[i]); coding {
+		case "gzip", "x-gzip":
+			r, err = gzip.NewReader(bytes.NewReader(data))
+		case "deflate":
+			if r, err = zlib.NewReader(bytes.NewReader(data)); err != nil { // some servers leave out the zlib header
+				b, ferr := readReply(flate.NewReader(bytes.NewReader(data)))
+				r, err = bytes.NewReader(b), ferr
+			}
+		case "br", "zstd", "compress", "x-compress":
+			return nil, fmt.Errorf("the server compressed it with %s, which SoapDeck cannot unpack: ask for gzip or deflate in your Accept-Encoding header, or remove the header", coding)
+		default:
+			continue
+		}
+		if err != nil {
+			continue // named, but not compressed
+		}
+		if data, err = readReply(r); err != nil {
+			return nil, err
+		}
+	}
+	return data, nil
+}
+
+// ProxyURL completes the address of a proxy that was written as host:port.
+func ProxyURL(proxy string) string {
+	proxy = strings.TrimSpace(proxy)
+	if proxy == "" || proxy == "none" || strings.Contains(proxy, "://") || strings.HasPrefix(proxy, "${") {
+		return proxy
+	}
+	return "http://" + proxy
+}
+
+// setProxy uses a connection's proxy: "" = from the environment, "none" = direct, else its address, with or without http://.
+func setProxy(tr *http.Transport, proxy string) error {
+	switch proxy = strings.TrimSpace(proxy); proxy {
+	case "":
+		tr.Proxy = http.ProxyFromEnvironment
+		return nil
+	case "none":
+		tr.Proxy = nil
+		return nil
+	}
+	u, err := url.Parse(ProxyURL(proxy))
+	if err == nil {
+		switch u.Scheme {
+		case "http", "https", "socks5", "socks5h":
+			if u.Hostname() != "" && u.Hostname() != "http" {
+				tr.Proxy = http.ProxyURL(u)
+				return nil
+			}
+		}
+	}
+	return errors.New("the proxy address is not valid: write host:port, http://host:port or socks5://host:port") // it can hold a password
+}
+
 // NewClient builds the HTTP client for a request (TLS identity, proxy, timeout, redirects). With keepAlive the
 // client reuses connections, so one client can be shared by many requests (load testing).
 func NewClient(r Request, keepAlive bool) (*http.Client, error) {
@@ -122,16 +196,8 @@ func NewClient(r Request, keepAlive bool) (*http.Client, error) {
 	if !r.TLS.AllowHTTP2 {
 		tr.TLSNextProto = map[string]func(string, *tls.Conn) http.RoundTripper{} // non-nil empty map disables HTTP/2
 	}
-	switch strings.TrimSpace(r.Proxy) {
-	case "":
-		tr.Proxy = http.ProxyFromEnvironment
-	case "none":
-	default:
-		pu, err := url.Parse(r.Proxy)
-		if err != nil {
-			return nil, fmt.Errorf("bad proxy URL: %w", err)
-		}
-		tr.Proxy = http.ProxyURL(pu)
+	if err := setProxy(tr, r.Proxy); err != nil {
+		return nil, err
 	}
 	client := &http.Client{Transport: tr, Timeout: timeout, Jar: r.Jar, CheckRedirect: sameHost}
 	if r.FollowRedirects != nil && !*r.FollowRedirects {
@@ -236,7 +302,7 @@ func Send(ctx context.Context, r Request) (*Response, error) {
 		req.Header.Set("Accept", "application/soap+xml, text/xml, */*")
 	} else {
 		req.Header.Set("Content-Type", "text/xml; charset="+charset)
-		req.Header.Set("SOAPAction", `"`+r.Action+`"`)
+		setAction(req.Header, `"`+r.Action+`"`)
 		req.Header.Set("Accept", "text/xml, application/soap+xml, */*")
 	}
 	if pk != nil {
@@ -250,17 +316,23 @@ func Send(ctx context.Context, r Request) (*Response, error) {
 		req.Header.Set("Authorization", "Bearer "+r.Auth.Token)
 	}
 	for k, v := range r.Headers {
-		if strings.TrimSpace(k) != "" {
+		switch k = strings.TrimSpace(k); {
+		case k == "":
+		case strings.EqualFold(k, "Host"): // Go takes it from the request, not from the headers
+			req.Host = v
+		case strings.EqualFold(k, "SOAPAction"):
+			setAction(req.Header, v)
+		default:
 			req.Header.Set(k, v)
 		}
 	}
 
 	if r.Transport.SkipAction {
-		req.Header.Del("SOAPAction")
+		delete(req.Header, "SOAPAction")
 	}
-	sent := map[string]string{"Host": req.URL.Host}
-	for k := range req.Header {
-		v := req.Header.Get(k)
+	sent := map[string]string{"Host": req.Host}
+	for k, vs := range req.Header {
+		v := strings.Join(vs, ", ")
 		if strings.EqualFold(k, "Authorization") {
 			v = redactAuth(v)
 		}
@@ -280,7 +352,10 @@ func Send(ctx context.Context, r Request) (*Response, error) {
 		return nil, err
 	}
 	defer resp.Body.Close()
-	data, err := io.ReadAll(io.LimitReader(resp.Body, maxResponse))
+	data, err := readReply(resp.Body)
+	if err == nil {
+		data, err = decompress(data, resp.Header.Get("Content-Encoding"))
+	}
 	if err != nil {
 		return nil, fmt.Errorf("reading response: %w", err)
 	}
@@ -323,6 +398,9 @@ func Send(ctx context.Context, r Request) (*Response, error) {
 	}
 	return out, nil
 }
+
+// setAction writes the name as SOAP 1.1 does. Go would send Soapaction, and some servers look for the exact name.
+func setAction(h http.Header, v string) { h["SOAPAction"] = []string{v} }
 
 func redactAuth(v string) string {
 	if i := strings.IndexByte(v, ' '); i > 0 {

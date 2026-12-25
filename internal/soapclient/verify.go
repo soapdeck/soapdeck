@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"math/big"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
@@ -110,13 +111,15 @@ func sigAlg(uri string) (kind string, h crypto.Hash, ok bool) {
 	return
 }
 
-func idOf(e *etree.Element) string {
+// idsOf returns every Id of an element. It may have one of its own beside the one that was added for the signature.
+func idsOf(e *etree.Element) []string {
+	var out []string
 	for _, a := range e.Attr {
-		if (a.Key == "Id" || a.Key == "ID" || a.Key == "id") && a.Space != "xmlns" {
-			return a.Value
+		if (a.Key == "Id" || a.Key == "ID" || a.Key == "id") && a.Space != "xmlns" && a.Value != "" && !slices.Contains(out, a.Value) {
+			out = append(out, a.Value)
 		}
 	}
-	return ""
+	return out
 }
 
 func loadCerts(file, pemData string) ([]*x509.Certificate, error) {
@@ -220,7 +223,7 @@ func Verify(body []byte, cfg VerifyConfig) (res *VerifyResult) {
 	ids := map[string][]*etree.Element{}
 	var walk func(*etree.Element)
 	walk = func(e *etree.Element) {
-		if id := idOf(e); id != "" {
+		for _, id := range idsOf(e) {
 			ids[id] = append(ids[id], e)
 		}
 		for _, c := range e.ChildElements() {

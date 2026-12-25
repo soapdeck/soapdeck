@@ -1078,7 +1078,7 @@ function secPane(body, r) {
    ${foldHTML('sec.sig', 'XML Signature', `<div class="grid2">
      ${field('Sign', '<div class="checks"><label><input type="checkbox" id="sb"> Body</label><label><input type="checkbox" id="sts"> Timestamp</label><label><input type="checkbox" id="sad"> Addressing headers</label></div>')}
      ${identity('utls', 'sp12', 'sp12p', 'scf', 'skf', 'skp', 'signer')}
-     ${field('Hash', '<select id="dg"><option value="sha256">SHA-256</option><option value="sha1">SHA-1 (legacy)</option><option value="sha512">SHA-512</option></select>')}
+     ${field('Hash', '<select id="dg"><option value="sha256">SHA-256</option><option value="sha1">SHA-1 (legacy)</option><option value="sha384">SHA-384</option><option value="sha512">SHA-512</option></select>')}
      ${field('Key reference', `<select id="kr">${keyRefs.replace('BinarySecurityToken', 'BinarySecurityToken (certificate in the message)')}</select>`)}</div>
      <p class="muted">Exclusive c14n with RSA or ECDSA keys. The signature goes last in the Security header; the Raw request tab shows the signed message.</p>`, 'sg')}
    ${foldHTML('sec.enc', 'XML Encryption', `<div class="grid2">
@@ -2346,7 +2346,7 @@ function editProfiles(opts = {}) {
        ${field('Verification', '<label class="check"><input type="checkbox" id="ins"> Skip all certificate checks</label><div class="help err">Insecure: for testing only.</div>')}
        ${sub('Paste CA PEM or use a file path', `${field('CA PEM', '<textarea id="cap" placeholder="-----BEGIN CERTIFICATE-----"></textarea>')}${field('CA file path', '<input id="ca" placeholder="ca-bundle.pem">')}`)}</div>`)}
      ${foldHTML('prof.net', 'Proxy and timeout', `<div class="grid2">
-       ${field('Proxy', '<input id="px" placeholder="empty: system proxy · none: direct · http://host:3128">')}
+       ${field('Proxy', '<input id="px" placeholder="empty: system proxy · none: direct · host:3128">')}
        ${field('Timeout', '<div class="row-inline"><input id="to" type="number" style="max-width:110px"><span class="muted">seconds</span></div>')}</div>`)}
      ${foldHTML('prof.tls', 'TLS options', `<div class="grid2">
        ${field('Minimum version', '<select id="mv" style="max-width:120px"><option>1.0</option><option>1.1</option><option>1.2</option><option>1.3</option></select>')}

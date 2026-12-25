@@ -6,6 +6,7 @@ import (
 	"crypto/md5"
 	"crypto/rand"
 	"crypto/sha256"
+	"crypto/sha512"
 	"encoding/base64"
 	le "encoding/binary"
 	"encoding/hex"
@@ -49,7 +50,10 @@ func doAuth(client *http.Client, req *http.Request, payload []byte, a Auth) (*ht
 		if err != nil || resp.StatusCode != http.StatusUnauthorized {
 			return resp, err
 		}
-		chal := challengeFor(resp, "NTLM")
+		chal := ""
+		if offers := challengesFor(resp, "NTLM"); len(offers) > 0 {
+			chal = offers[0]
+		}
 		drain(resp) // the handshake must continue on the same connection
 		if chal == "" {
 			return nil, errors.New("NTLM: the server answered 401 without an NTLM challenge (WWW-Authenticate: " + strings.Join(resp.Header.Values("WWW-Authenticate"), ", ") + ")")
@@ -68,18 +72,24 @@ func doAuth(client *http.Client, req *http.Request, payload []byte, a Auth) (*ht
 		if err != nil || resp.StatusCode != http.StatusUnauthorized {
 			return resp, err
 		}
-		chal := challengeFor(resp, "Digest")
-		if chal == "" {
+		offers := challengesFor(resp, "Digest")
+		if len(offers) == 0 {
 			return resp, nil // not a Digest server: let the caller see the 401
 		}
 		drain(resp)
 		cn := make([]byte, 8)
 		_, _ = rand.Read(cn)
-		h, err := digestAuthorization(parseAuthParams(chal), a.Username, a.Password, req.Method, req.URL.RequestURI(), hex.EncodeToString(cn), 1)
-		if err != nil {
-			return nil, err
+		var first error
+		for _, o := range offers { // the server's favourite comes first, but it may not be one we know
+			h, err := digestAuthorization(parseAuthParams(o), a.Username, a.Password, req.Method, req.URL.RequestURI(), hex.EncodeToString(cn), 1)
+			if err == nil {
+				return client.Do(again(h))
+			}
+			if first == nil {
+				first = err
+			}
 		}
-		return client.Do(again(h))
+		return nil, first
 	}
 	return client.Do(req)
 }
@@ -102,27 +112,41 @@ func splitDomain(user, domain string) (string, string) {
 	return domain, user
 }
 
-// challengeFor returns the token of the scheme's WWW-Authenticate challenge.
-func challengeFor(resp *http.Response, scheme string) string {
+// challengesFor returns what follows the scheme's name in each WWW-Authenticate challenge for it.
+func challengesFor(resp *http.Response, scheme string) []string {
+	var out []string
 	for _, v := range resp.Header.Values("WWW-Authenticate") {
-		for _, part := range splitChallenges(v) {
-			if len(part) >= len(scheme) && strings.EqualFold(part[:len(scheme)], scheme) && (len(part) == len(scheme) || part[len(scheme)] == ' ') {
-				return strings.TrimSpace(part[len(scheme):])
+		for _, c := range splitChallenges(v) {
+			if name, rest, _ := strings.Cut(c, " "); strings.EqualFold(name, scheme) {
+				out = append(out, strings.TrimSpace(rest))
 			}
 		}
 	}
-	return ""
+	return out
 }
 
-// splitChallenges splits a header holding several challenges ("Negotiate, NTLM") without breaking quoted
-// Digest parameters.
+// splitChallenges splits a header that holds several challenges, such as "Negotiate, Digest realm="a, b", nonce="c"". A
+// comma also separates the parameters of one challenge: those have a = after their name.
 func splitChallenges(v string) []string {
-	if strings.HasPrefix(strings.ToLower(strings.TrimSpace(v)), "digest ") {
-		return []string{strings.TrimSpace(v)}
-	}
 	var out []string
-	for _, p := range strings.Split(v, ",") {
-		if p = strings.TrimSpace(p); p != "" {
+	for start, i, quoted := 0, 0, false; i <= len(v); i++ {
+		if i < len(v) && (quoted || v[i] != ',') {
+			switch v[i] {
+			case '\\':
+				if quoted {
+					i++
+				}
+			case '"':
+				quoted = !quoted
+			}
+			continue
+		}
+		p := strings.TrimSpace(v[start:min(i, len(v))])
+		start = i + 1
+		name, rest, _ := strings.Cut(p, " ")
+		if len(out) > 0 && (strings.Contains(name, "=") || strings.HasPrefix(strings.TrimSpace(rest), "=")) {
+			out[len(out)-1] += ", " + p
+		} else if p != "" {
 			out = append(out, p)
 		}
 	}
@@ -265,7 +289,7 @@ func parseAuthParams(s string) map[string]string {
 			break
 		}
 		k := strings.ToLower(strings.TrimSpace(s[:eq]))
-		s = s[eq+1:]
+		s = strings.TrimLeft(s[eq+1:], " ")
 		var v string
 		if strings.HasPrefix(s, `"`) {
 			end := 1
@@ -297,6 +321,8 @@ func digestAuthorization(p map[string]string, user, pass, method, uri, cnonce st
 		newH = md5.New
 	case "SHA-256":
 		newH = sha256.New
+	case "SHA-512-256":
+		newH = sha512.New512_256
 	default:
 		return "", fmt.Errorf("digest algorithm %s is not supported", alg)
 	}

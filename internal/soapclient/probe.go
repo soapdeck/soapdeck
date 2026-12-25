@@ -106,16 +106,8 @@ func Probe(ctx context.Context, r Request) (*ProbeResult, error) {
 	if !r.TLS.AllowHTTP2 {
 		tr.TLSNextProto = map[string]func(string, *tls.Conn) http.RoundTripper{}
 	}
-	switch strings.TrimSpace(r.Proxy) {
-	case "":
-		tr.Proxy = http.ProxyFromEnvironment
-	case "none":
-	default:
-		pu, err := url.Parse(r.Proxy)
-		if err != nil {
-			return nil, fmt.Errorf("bad proxy URL: %w", err)
-		}
-		tr.Proxy = http.ProxyURL(pu)
+	if err := setProxy(tr, r.Proxy); err != nil {
+		return nil, err
 	}
 	tr.DialContext = (&net.Dialer{Timeout: 10 * time.Second}).DialContext
 	defer tr.CloseIdleConnections()

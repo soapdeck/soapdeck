@@ -114,6 +114,7 @@ func parseTemplate(s string) (u *url.URL, restore func(string) string, err error
 }
 
 func newPrep(in Input) (*prep, error) {
+	in.Request.Proxy = soapclient.ProxyURL(in.Request.Proxy)
 	if !in.InlineSecrets {
 		for _, field := range []*string{&in.Request.Endpoint, &in.Request.Proxy, &in.WSDL} {
 			if u, restore, err := parseTemplate(*field); err == nil && u.User != nil {

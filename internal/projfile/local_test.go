@@ -2,6 +2,7 @@ package projfile
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 )
 
@@ -35,5 +36,13 @@ func TestWorkspaceIsNotShared(t *testing.T) {
 	got, err := Parse([]byte(`{"format":"` + Format + `","version":1,"project":{"id":"p","name":"P","workspace":"theirs","Workspace":"theirs"}}`))
 	if err != nil || got.Project["workspace"] != nil || got.Project["Workspace"] != nil {
 		t.Errorf("%v %v", got, err)
+	}
+}
+
+func TestProxyLoginIsNotShown(t *testing.T) {
+	for _, p := range []string{"ann:hidden-pw@proxy:3128", "http://ann:hidden-pw@proxy:3128"} {
+		if s := protection(map[string]any{"proxy": p}); strings.Contains(s, "hidden-pw") || !strings.Contains(s, "proxy:3128") {
+			t.Errorf("%s is shown as %q", p, s)
+		}
 	}
 }

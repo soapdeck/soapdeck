@@ -149,7 +149,7 @@ func serializeChild(el *etree.Element) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	d := etree.NewDocument()
+	d := newDocument()
 	d.SetRoot(det)
 	b, err := d.WriteToBytes()
 	return string(b), err
@@ -180,7 +180,7 @@ func EncryptEnvelope(env string, s Security) (string, error) {
 		return "", fmt.Errorf("encrypt: unknown block algorithm %q", blockName)
 	}
 
-	doc := etree.NewDocument()
+	doc := newDocument()
 	if err := doc.ReadFromString(env); err != nil {
 		return "", fmt.Errorf("encrypt: envelope is not well-formed XML: %w", err)
 	}
@@ -457,7 +457,7 @@ func inScopeNS(el *etree.Element) string {
 // Decrypt decrypts every EncryptedData it can resolve in a SOAP message and returns the plaintext message.
 func Decrypt(msg []byte, cfg DecryptConfig, tlsID TLSConfig) ([]byte, *DecryptResult, error) {
 	res := &DecryptResult{}
-	doc := etree.NewDocument()
+	doc := newDocument()
 	if err := doc.ReadFromBytes(msg); err != nil || doc.Root() == nil {
 		return msg, res, nil // not XML: nothing to do
 	}
@@ -584,7 +584,7 @@ func Decrypt(msg []byte, cfg DecryptConfig, tlsID TLSConfig) ([]byte, *DecryptRe
 			continue
 		}
 		parent := ed.Parent()
-		wrapper := etree.NewDocument()
+		wrapper := newDocument()
 		if err := wrapper.ReadFromString("<w" + inScopeNS(parent) + ">" + string(plain) + "</w>"); err != nil {
 			res.add("fail", "Decrypt "+id, "decrypted data is not well-formed XML: "+err.Error())
 			ok = false
