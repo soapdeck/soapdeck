@@ -112,6 +112,7 @@ func TestWSDLStaysWhenItsServerIsAway(t *testing.T) {
 	if isErr {
 		t.Fatal(want)
 	}
+	time.Sleep(20 * time.Millisecond) // so it has an age on Windows, where the clock moves in steps
 	away = true
 	if got, _ := c.call("list_operations", map[string]any{"project": "P"}); got != want {
 		t.Errorf("got %s\nwant %s", got, want)
