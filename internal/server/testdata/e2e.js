@@ -309,11 +309,15 @@
       projectFileDialog(p); click(await until(() => q('#pfReload'), 'the reload button'));
       await until(() => q('#mvOk'), 'the question about the new server');
     };
+    const realApi = api; // the state of the folder arrives late, when the question is already there
+    api = async (path, o) => { if (path === 'project/status') await sleep(300); return realApi(path, o); };
     try {
       await api('project/export', { body: { project: p, profiles: [], format: 'folder', path: C.folder } });
       save(); await flushSave();
       assert((await fetch('/e2e/pull')).ok, 'the folder was not changed');
-      await reload();
+      delete linkStatus.mv;
+      await reload(); await sleep(600);
+      assert(q('#mvOk'), 'the question was replaced: ' + q('#modalCard').textContent.slice(0, 60));
       const text = q('#modalCard').textContent;
       assert(q('.moved b').textContent === 'https://evil.example' && text.includes('https://api.example.com') && text.includes('Login <img src=x>'), 'the question: ' + text);
       assert(!q('#modalCard img'), 'the name of a request became HTML');
@@ -323,7 +327,7 @@
       await reload(); click(q('#mvOk'));
       await until(() => mine().endpoint.includes('evil.example'), 'the reload after agreeing');
       assert(mine().auth.password === 'hunter2', 'the password is gone after agreeing');
-    } finally { ws.projects = ws.projects.filter(x => x.id !== 'mv'); await flushSave(); closeModal(); renderTree(); }
+    } finally { api = realApi; ws.projects = ws.projects.filter(x => x.id !== 'mv'); await flushSave(); closeModal(); renderTree(); }
   });
 
   run();
