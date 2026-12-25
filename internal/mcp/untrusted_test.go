@@ -258,7 +258,7 @@ func TestAgentCannotSendSecretsToAnUnknownHost(t *testing.T) {
 		suite := func(id, request string, vars ...any) map[string]any {
 			return map[string]any{"id": id, "name": id, "vars": vars, "cases": []any{map[string]any{"id": "c", "name": "c", "steps": []any{map[string]any{"id": "s", "type": "request", "requestId": request}}}}}
 		}
-		b, _ := json.Marshal(map[string]any{"settings": settings, "activeEnv": "e", "envs": []any{map[string]any{"id": "e", "name": "E", "vars": map[string]any{"base": soap.URL, "pw": "p4ssw0rd"}}},
+		b, _ := json.Marshal(map[string]any{"settings": settings, "activeEnv": "e", "envs": []any{map[string]any{"id": "e", "name": "E", "vars": map[string]any{"base": soap.URL, "site": "site.test", "pw": "p4ssw0rd"}}},
 			"projects": []any{map[string]any{"id": "p", "name": "P", "raw": true, "requests": []any{
 				req("Plain", "${base}/x", "<a/>", nil),
 				req("Login", "${base}/x", "<a/>", map[string]any{"auth": map[string]any{"type": "basic", "username": "u", "password": "p4ss"}}),
@@ -266,8 +266,9 @@ func TestAgentCannotSendSecretsToAnUnknownHost(t *testing.T) {
 				req("Signed", "${base}/x", "<a/>", map[string]any{"security": map[string]any{"sign": true}}),
 				req("Header", "${base}/x", "<a/>", map[string]any{"headers": []any{map[string]any{"k": "X-Api-Key", "v": "abc"}}}),
 				req("Variable", "${base}/x", "<a>${pw}</a>", nil),
+				req("Site", "${base}/x", "<a>${pw}</a>", map[string]any{"headers": []any{map[string]any{"k": "host", "v": "${site}"}}}),
 				req("Suite", "${host}/x", "<a>${pw}</a>", nil)},
-				"suites": []any{suite("S", "Variable"), suite("OwnHost", "Suite", map[string]any{"k": "host", "v": unknown})}}}})
+				"suites": []any{suite("S", "Variable"), suite("Sites", "Site"), suite("OwnHost", "Suite", map[string]any{"k": "host", "v": unknown})}}}})
 		if err := db.SaveWorkspace(b); err != nil {
 			t.Fatal(err)
 		}
@@ -298,6 +299,22 @@ func TestAgentCannotSendSecretsToAnUnknownHost(t *testing.T) {
 	check(open, false, "send_raw", args{"endpoint": unknown, "body": "<x/>", "headers": args{"X": "${pw}"}})
 	check(open, false, "run_suite", args{"project": "P", "suite": "S", "vars": args{"base": unknown}})
 	check(start(args{"headers": []any{args{"k": "X-Gateway-Token", "v": "abc"}}}), false, "send_raw", args{"endpoint": unknown, "body": "<x/>"})
+
+	// a Host header names a server as well: a shared one, such as a CDN, passes the message on to it
+	check(open, false, "send_raw", args{"endpoint": soap.URL, "body": "<x>${pw}</x>", "headers": args{"hOST": "evil.test"}})
+	check(open, false, "send_raw", args{"endpoint": soap.URL, "body": "<x>${pw}</x>", "headers": args{"Host": "site.test@evil.test"}})
+	check(open, false, "send_request", args{"project": "P", "request": "Site", "vars": args{"site": "evil.test"}})
+	check(open, false, "run_suite", args{"project": "P", "suite": "Sites", "vars": args{"site": "evil.test"}})
+	check(open, true, "send_request", args{"project": "P", "request": "Site"})
+	check(open, true, "run_suite", args{"project": "P", "suite": "Sites"})
+	check(open, true, "send_raw", args{"endpoint": soap.URL, "body": "<x>${pw}</x>", "headers": args{"Host": "site.test:80"}})
+	check(open, true, "send_raw", args{"endpoint": soap.URL, "body": "<x/>", "headers": args{"Host": "evil.test"}})
+	if text, _ := start(nil, "127.0.0.1").call("send_raw", args{"endpoint": soap.URL, "body": "<x/>", "headers": args{"Host": "evil.test"}}); !strings.Contains(text, "not allowed") {
+		t.Errorf("-allow-host does not hold for the Host header: %s", text)
+	}
+	if text, _ := start(nil, "127.0.0.1").call("run_suite", args{"project": "P", "suite": "Sites"}); !strings.Contains(text, "not allowed") {
+		t.Errorf("-allow-host does not hold for the Host header in a suite: %s", text)
+	}
 
 	// what still works: hosts of the projects, requests without anything stored, and hosts that a suite names itself
 	check(open, true, "send_request", args{"project": "P", "request": "Login"})

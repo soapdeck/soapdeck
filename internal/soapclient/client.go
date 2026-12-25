@@ -17,6 +17,8 @@ import (
 	"time"
 
 	"github.com/soapdeck/soapdeck/internal/xmldom"
+
+	"golang.org/x/net/idna"
 )
 
 type Auth struct {
@@ -100,6 +102,9 @@ func readReply(r io.Reader) ([]byte, error) {
 // decompress undoes the Content-Encoding of a reply. Go's client does it for gzip alone, and not when the request has its
 // own Accept-Encoding header.
 func decompress(data []byte, codings string) ([]byte, error) {
+	if len(data) == 0 {
+		return data, nil
+	}
 	list := strings.Split(strings.ToLower(codings), ",")
 	for i := len(list) - 1; i >= 0; i-- {
 		var r io.Reader
@@ -227,6 +232,9 @@ func sameHost(req *http.Request, via []*http.Request) error {
 	case via[0].Method == http.MethodPost && req.Method != http.MethodPost: // 301, 302 and 303
 		reason = "Clients follow this kind of redirect without the message, so"
 	default:
+		if via[len(via)-1].URL.Opaque != "" && to.Scheme == "http" {
+			nameServer(to)
+		}
 		return nil
 	}
 	code := 0
@@ -327,6 +335,11 @@ func Send(ctx context.Context, r Request) (*Response, error) {
 		}
 	}
 
+	if tr, ok := client.Transport.(*http.Transport); ok && tr.Proxy != nil && req.Host != req.URL.Host && req.URL.Scheme == "http" {
+		if p, err := tr.Proxy(req); err == nil && p != nil && strings.HasPrefix(p.Scheme, "http") {
+			nameServer(req.URL)
+		}
+	}
 	if r.Transport.SkipAction {
 		delete(req.Header, "SOAPAction")
 	}
@@ -397,6 +410,21 @@ func Send(ctx context.Context, r Request) (*Response, error) {
 		out.TLS = ti
 	}
 	return out, nil
+}
+
+// nameServer fixes what an HTTP proxy is asked for. Go would put the Host header there, and the proxy would send the
+// message to that server.
+func nameServer(u *url.URL) {
+	host, path := u.Host, u.EscapedPath()
+	if a, err := idna.Lookup.ToASCII(u.Hostname()); err == nil && a != u.Hostname() {
+		if host = a; u.Port() != "" {
+			host += ":" + u.Port()
+		}
+	}
+	if path == "" {
+		path = "/"
+	}
+	u.Opaque = "//" + host + path
 }
 
 // setAction writes the name as SOAP 1.1 does. Go would send Soapaction, and some servers look for the exact name.

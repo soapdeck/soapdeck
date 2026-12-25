@@ -70,6 +70,20 @@
     assert(run.cases[0].steps[1].error === 'stopped before it was done', run.cases[0].steps[1].error);
   });
 
+  step('Stop right after Start ends the run', async () => {
+    const save = window.flushSave, was = window.fetch, calls = []; let go, early = true; const gate = new Promise(ok => go = ok);
+    window.flushSave = async () => { await gate; return save(); };
+    window.fetch = (u, o) => { calls.push(String(u)); return /run\/stop/.test(u) && early ? (early = false, Promise.resolve(Response.json({ stopped: false }))) : was(u, o); };
+    const stop = async () => { openLoad(p().requests.find(x => x.id === 'ok')); click(q('#lrun')); click(await until(() => q('#lstop'), 'the button')); };
+    try {
+      await stop(); await sleep(200); go(); await until(() => !loadSt.ok.run.running, 'the end');
+      assert(!loadSt.ok.run.total && !loadSt.ok.run.series.length, 'it ran while the workspace was being saved: ' + loadSt.ok.run.total);
+      window.flushSave = async () => {}; // the request is on its way, but the server does not know the run yet
+      const t = performance.now(); await stop(); await until(() => !loadSt.ok.run.running, 'the end'); assert(!early && performance.now() - t < 3000, 'slow: ' + calls);
+      assert(loadSt.ok.run.result && loadSt.ok.run.result.stopped, 'the results are gone: ' + JSON.stringify(loadSt.ok.run));
+    } finally { window.fetch = was; window.flushSave = save; }
+  });
+
   step('a fault from the history says what it is', async () => {
     const { p: pr, r } = findReq('fault'); openReq('fault'); await send(pr, r); await until(() => results.fault?.response?.fault, 'the fault'); await sleep(100);
     const list = await api('history?request=fault'); results.fault = null;

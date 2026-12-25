@@ -40,3 +40,38 @@ func TestMockAnswersWithTheProjectsWSDL(t *testing.T) {
 		}
 	}
 }
+
+// The WSDL can be replaced while the mock runs, without a change to the mock itself.
+func TestMockServesTheWSDLTheProjectHasNow(t *testing.T) {
+	s, err := New(t.TempDir(), "tok")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	defer s.Mocks.StopAll()
+	url := ""
+	for _, name := range []string{"First", "Second"} {
+		text := `<definitions name="` + name + `" xmlns="http://schemas.xmlsoap.org/wsdl/" targetNamespace="u"/>`
+		b, _ := json.Marshal(map[string]any{"projects": []any{map[string]any{"id": "p", "name": "P", "source": text, "requests": []any{}}}})
+		if err := s.DB.SaveWorkspace(b); err != nil {
+			t.Fatal(err)
+		}
+		if url == "" {
+			_, raw := call(t, s, "POST", "/api/mock/start", `{"id":"p","routes":[]}`)
+			var st struct{ URL string }
+			if err := json.Unmarshal([]byte(raw), &st); err != nil || st.URL == "" {
+				t.Fatal(raw)
+			}
+			url = st.URL
+		}
+		r, err := http.Get(url + "?wsdl")
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, _ := io.ReadAll(r.Body)
+		r.Body.Close()
+		if !strings.Contains(string(got), name) {
+			t.Errorf("want %s, got %s", name, got)
+		}
+	}
+}

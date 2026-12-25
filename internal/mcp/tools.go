@@ -359,7 +359,7 @@ type loadedWSDL struct {
 }
 
 // wsdlMaxAge is how long the WSDL of a project that comes from a server is used without asking again.
-const wsdlMaxAge = time.Minute
+var wsdlMaxAge = time.Minute
 
 // definitions loads a WSDL. forAgent says that the agent chose the address: then -allow-host applies to everything
 // that is fetched for it.
@@ -385,6 +385,9 @@ func (s *Server) definitions(src string, prof *suite.Profile, forAgent bool) (*w
 	}
 	defer c.CloseIdleConnections()
 	d, err := wsdl.Load(src, c)
+	if err != nil && ok && !forAgent && !known.seen.Stale(0) { // its server is away: what it said before still helps
+		d, err = known.d, nil
+	}
 	if err != nil && forAgent {
 		return nil, ownWords{err}
 	}
@@ -792,6 +795,11 @@ func (v *view) hosts(more map[string]string) map[string]bool {
 			}
 			for _, r := range p.Requests {
 				add(r.Endpoint)
+				for _, h := range r.Headers {
+					if strings.EqualFold(strings.TrimSpace(h.K), "Host") {
+						add("http://" + h.V)
+					}
+				}
 			}
 		}
 	}
@@ -835,8 +843,10 @@ func (s *Server) checkUnknownHost(v *view, endpoint string, vars map[string]stri
 }
 
 func (s *Server) do(ctx context.Context, v *view, req, shown soapclient.Request, assertions []suite.Assertion, vars map[string]string, meta store.Entry, target *suite.Target) (any, error) {
-	if err := s.checkHost(req.Endpoint); err != nil {
-		return nil, err
+	for _, target := range req.Targets() {
+		if err := s.checkHost(target); err != nil {
+			return nil, err
+		}
 	}
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Minute)
 	defer cancel()
@@ -918,8 +928,10 @@ func (s *Server) sendRequest(ctx context.Context, a map[string]any) (any, error)
 	stored := v.carriesStored(req, r, argStr(a, "body") != "", env, argVars(a))
 	req, shown := suite.ApplyVarsShown(req, vars)
 	if stored {
-		if err := s.checkUnknownHost(v, req.Endpoint, nil); err != nil {
-			return nil, err
+		for _, target := range req.Targets() {
+			if err := s.checkUnknownHost(v, target, nil); err != nil {
+				return nil, err
+			}
 		}
 	}
 	wsdl.ForgetSchemaAfter(suite.Substitute(p.Source, vars), wsdlMaxAge)
@@ -971,8 +983,10 @@ func (s *Server) sendRaw(ctx context.Context, a map[string]any) (any, error) {
 	stored := v.carriesStored(req, nil, true, env, argVars(a))
 	req, shown := suite.ApplyVarsShown(req, vars)
 	if stored {
-		if err := s.checkUnknownHost(v, req.Endpoint, nil); err != nil {
-			return nil, err
+		for _, target := range req.Targets() {
+			if err := s.checkUnknownHost(v, target, nil); err != nil {
+				return nil, err
+			}
 		}
 	}
 	return s.do(ctx, v, req, shown, nil, vars, store.Entry{ProjectID: projectID, RequestName: "Raw request (via MCP)"}, nil)

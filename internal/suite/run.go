@@ -363,9 +363,11 @@ func (flow *caseFlow) runStep(ctx context.Context, ws *Workspace, p *Project, st
 	req := ApplyVars(ws.BuildRequest(p, saved), vars)
 	sr.Endpoint = req.Endpoint
 	if flow.check != nil {
-		if err := flow.check(req.Endpoint); err != nil {
-			sr.Status, sr.Error = "error", err.Error()
-			return sr
+		for _, target := range req.Targets() {
+			if err := flow.check(target); err != nil {
+				sr.Status, sr.Error = "error", err.Error()
+				return sr
+			}
 		}
 	}
 	for _, ins := range st.Insert {

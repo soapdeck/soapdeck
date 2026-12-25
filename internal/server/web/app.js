@@ -1288,6 +1288,7 @@ function mockConfig(p) {
 }
 let mockPushT;
 function mockChanged(p) {
+  if (p.mock?.portKey && models[p.id]) { const { sel } = mockOps(p); if (sel) p.mock.portKey = sel.key; } // renamed in the WSDL: the one on the page
   save();
   if (mockSt[p.id]?.status?.running) { clearTimeout(mockPushT); mockPushT = setTimeout(() => startMock(p, true), 400); }
 }
@@ -1719,7 +1720,11 @@ async function stopRun(run) {
   if (run.stopping) return run.ctl.abort();
   run.stopping = true;
   const giveUp = setTimeout(() => run.ctl.abort(), 10000);
-  try { await api('run/stop', { body: { runId: run.id } }); } catch { run.ctl.abort(); }
+  while (run.running) {
+    if (!run.sent) { run.ctl.abort(); break; } // the workspace is still being saved
+    try { if ((await api('run/stop', { body: { runId: run.id } })).stopped) break; } catch { run.ctl.abort(); break; }
+    await new Promise(ok => setTimeout(ok, 100)); // not started yet, or just done
+  }
   while (run.running) await new Promise(ok => setTimeout(ok, 100));
   clearTimeout(giveUp);
 }
@@ -1728,7 +1733,7 @@ async function runSuite(p, su, caseId) {
   const run = st.run = { running: true, cases: [], summary: null, error: null, junit: null, ctl: new AbortController(), id: uid(), open: st.run ? st.run.open : null };
   if (activeReq === 'suite:' + su.id) renderEditor(); else openSuite(su.id);
   try {
-    await flushSave();
+    await flushSave(); run.sent = true;
     const r = await fetch('/api/suite/run', { method: 'POST', headers: { 'X-SoapDeck-Token': TOKEN, 'Content-Type': 'application/json' }, body: JSON.stringify({ projectId: p.id, suiteId: su.id, caseId: caseId || '', runId: run.id, envId: ws.activeEnv }), signal: run.ctl.signal });
     if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || r.statusText);
     const reader = r.body.getReader(), dec = new TextDecoder(); let buf = '';
@@ -1873,7 +1878,7 @@ async function runLoad(p, r) {
   const run = st.run = { running: true, series: [], total: 0, errors: 0, result: null, error: null, ctl: new AbortController(), id: uid() };
   renderEditor();
   try {
-    await flushSave();
+    await flushSave(); run.sent = true;
     const resp = await fetch('/api/load/run', { method: 'POST', headers: { 'X-SoapDeck-Token': TOKEN, 'Content-Type': 'application/json' }, body: JSON.stringify({ projectId: p.id, requestId: r.load.caseId?'':r.id, runId: run.id, envId: ws.activeEnv, config: r.load }), signal: run.ctl.signal });
     if (!resp.ok) throw new Error((await resp.json().catch(() => ({}))).error || resp.statusText);
     const reader = resp.body.getReader(), dec = new TextDecoder(); let buf = '';

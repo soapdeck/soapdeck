@@ -70,6 +70,12 @@
     assert(p().mock.decrypt.enabled && !p().mock.sign, JSON.stringify(p().mock)); click(q('#mde'));
   });
 
+  step('a mock whose port was renamed gets the one it shows', async () => {
+    const mk = p().mock, was = mk.portKey; mk.portKey = 'Old/Port'; openMock(p()); renderEditor();
+    type(q('#mpath'), '/renamed'); assert(mk.portKey === q('#mport').value && mk.portKey !== 'Old/Port', mk.portKey);
+    type(q('#mpath'), '/other'); if (!was) mk.portKey = was; await sleep(500);
+  });
+
   step('text selected in the mock log stays selected', async () => {
     await until(() => qa('#mlog .node').length, 'the log');
     click(q('#mlog .node')); const pre = await until(() => q('#mlog pre'), 'the message');

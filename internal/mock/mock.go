@@ -83,7 +83,7 @@ type Config struct {
 	Sign *soapclient.Security `json:"sign,omitempty"`
 	// Decrypt, when Enabled, decrypts incoming WS-Security encrypted requests before routing.
 	Decrypt *soapclient.DecryptConfig `json:"decrypt,omitempty"`
-	// WSDL, when set, gives the WSDL that ?wsdl answers with. It is called when a client asks for it.
+	// WSDL, when set, gives the WSDL that ?wsdl answers with. It is called for every document a client asks for.
 	WSDL func() (*wsdl.Published, error) `json:"-"`
 }
 
@@ -118,8 +118,6 @@ type instance struct {
 	status Status
 	log    []LogEntry
 	seq    map[string]int
-	pubMu  sync.Mutex // one reader of the WSDL at a time
-	pub    *wsdl.Published
 }
 
 type Manager struct {
@@ -418,9 +416,11 @@ func (in *instance) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if m := regexp.MustCompile(`action="?([^";]+)"?`).FindStringSubmatch(r.Header.Get("Content-Type")); m != nil && action == "" {
 		action = m[1]
 	}
-	if h := root.First("Header"); h != nil && action == "" {
-		if a := h.First("Action"); a != nil && strings.Contains(a.Space, "/addressing") {
-			action = a.TrimText()
+	if root != nil && action == "" {
+		if h := root.First("Header"); h != nil {
+			if a := h.First("Action"); a != nil && strings.Contains(a.Space, "/addressing") {
+				action = a.TrimText()
+			}
 		}
 	}
 	entry.Action = action
@@ -519,20 +519,15 @@ func (in *instance) wsdl(cfg Config, r *http.Request) (string, error) {
 	if cfg.WSDL == nil {
 		return "", errors.New("the mock was started without one")
 	}
-	in.pubMu.Lock()
-	defer in.pubMu.Unlock()
-	if in.pub == nil || in.pub.Stale() {
-		pub, err := cfg.WSDL()
-		if err != nil {
-			return "", err
-		}
-		in.pub = pub
+	pub, err := cfg.WSDL()
+	if err != nil {
+		return "", err
 	}
 	scheme := "http://"
 	if r.TLS != nil {
 		scheme = "https://"
 	}
-	text, ok := in.pub.Doc(n, scheme+r.Host+cfg.Path) // the name the client reached it by
+	text, ok := pub.Doc(n, scheme+r.Host+cfg.Path) // the name the client reached it by
 	if !ok {
 		return "", errors.New("no such document")
 	}
