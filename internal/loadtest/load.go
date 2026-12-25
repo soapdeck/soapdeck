@@ -261,9 +261,14 @@ func Run(ctx context.Context, ws *suite.Workspace, projectID, requestID string, 
 
 	st := &stats{start: time.Now(), statuses: map[string]int{}, kinds: map[string]int{}}
 	var issued, active atomic.Int64
-	var deadline time.Time
+	// over ends when no further request may start: the time is up, the last request was issued, or the user stopped the
+	// test. Users that wait for something then leave; requests on their way finish (under ctx).
+	over, end := context.WithCancel(ctx)
+	defer end()
 	if cfg.DurationSec > 0 {
-		deadline = st.start.Add(time.Duration(cfg.DurationSec) * time.Second)
+		var cancel context.CancelFunc
+		over, cancel = context.WithDeadline(over, st.start.Add(time.Duration(cfg.DurationSec)*time.Second))
+		defer cancel()
 	}
 	var gate <-chan time.Time
 	if cfg.RateLimit > 0 {
@@ -275,7 +280,7 @@ func Run(ctx context.Context, ws *suite.Workspace, projectID, requestID string, 
 		defer tk.Stop()
 		gate = tk.C
 	}
-	done := func() bool { return ctx.Err() != nil || (!deadline.IsZero() && !time.Now().Before(deadline)) }
+	done := func() bool { return over.Err() != nil }
 	wait := func(d time.Duration) bool { // false when the test ended meanwhile
 		if d <= 0 {
 			return !done()
@@ -285,7 +290,7 @@ func Run(ctx context.Context, ws *suite.Workspace, projectID, requestID string, 
 		select {
 		case <-t.C:
 			return !done()
-		case <-ctx.Done():
+		case <-over.Done():
 			return false
 		}
 	}
@@ -304,15 +309,18 @@ func Run(ctx context.Context, ws *suite.Workspace, projectID, requestID string, 
 				if gate != nil {
 					select {
 					case <-gate:
-					case <-ctx.Done():
+					case <-over.Done():
 						return
 					}
 					if done() {
 						return
 					}
 				}
-				if n := issued.Add(1); cfg.MaxRequests > 0 && n > int64(cfg.MaxRequests) {
-					return
+				if n := issued.Add(1); cfg.MaxRequests > 0 && n >= int64(cfg.MaxRequests) {
+					end()
+					if n > int64(cfg.MaxRequests) {
+						return
+					}
 				}
 				v := suite.Merge(base, map[string]string{"_user": fmt.Sprint(u + 1), "_iteration": fmt.Sprint(iter)})
 				if caseMode {
