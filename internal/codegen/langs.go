@@ -178,6 +178,7 @@ var psHereEnd = regexp.MustCompile("[" + psQuotes + "]@")
 
 func (p *prep) powershell() string {
 	var l lines
+	p.noteHeaders("PowerShell does not send them as UTF-8: use another language if the service needs them.")
 	l.add("$headers = @{")
 	for _, h := range p.headers[1:] {
 		l.add("    %s = %s", psq(h[0]), psq(h[1]))
@@ -285,6 +286,26 @@ func (p *prep) pyTLS() (cert, verify string) {
 	return
 }
 
+// asciiOnly says whether a header value is safe with clients that do not send headers as UTF-8, as SoapDeck does.
+func asciiOnly(s string) bool {
+	return strings.IndexFunc(s, func(r rune) bool { return r > 126 }) < 0
+}
+
+func (p *prep) noteHeaders(how string) {
+	for _, h := range p.headers {
+		if !asciiOnly(h[1]) {
+			p.note("The %s header has letters outside ASCII. %s", h[0], how)
+		}
+	}
+}
+
+func pyHeader(v string) string { // requests refuses text it cannot write as Latin-1, and takes bytes as they are
+	if asciiOnly(v) {
+		return pyq(v)
+	}
+	return pyq(v) + `.encode("utf-8")`
+}
+
 func (p *prep) pyRequests() string {
 	imports := []string{"import requests"}
 	auth := p.pyAuth(&imports)
@@ -300,7 +321,7 @@ func (p *prep) pyRequests() string {
 	l.add("url = %s", pyq(p.url))
 	l.add("headers = {")
 	for _, h := range p.headers {
-		l.add("    %s: %s,", pyq(h[0]), pyq(h[1]))
+		l.add("    %s: %s,", pyq(h[0]), pyHeader(h[1]))
 	}
 	if p.authType == "bearer" {
 		l.add(`    "Authorization": "Bearer " + %s,`, p.token.py())
@@ -393,7 +414,11 @@ func (p *prep) node() string {
 	l.add(`  method: "POST",`)
 	l.add("  headers: {")
 	for _, h := range p.headers {
-		l.add("    %s: %s,", jsq(h[0]), jsq(h[1]))
+		if v := jsq(h[1]); asciiOnly(h[1]) {
+			l.add("    %s: %s,", jsq(h[0]), v)
+		} else { // fetch takes one byte per letter
+			l.add(`    %s: Buffer.from(%s).toString("latin1"), // sent as UTF-8`, jsq(h[0]), v)
+		}
 	}
 	switch p.authType {
 	case "basic":
@@ -496,6 +521,7 @@ func (p *prep) java() string {
 	if p.authType == "digest" || p.authType == "ntlm" {
 		p.note("Java's HttpClient has no %s support: use Apache HttpClient for it.", strings.ToUpper(p.authType))
 	}
+	p.noteHeaders(`Java's HttpClient sends "?" for them: use Apache HttpClient if the service needs them.`)
 	l.add("        HttpClient client = builder.build();")
 	l.add("")
 	l.add("        HttpRequest request = HttpRequest.newBuilder(URI.create(%s))", jsq(p.url))
@@ -531,6 +557,7 @@ func (p *prep) csharp() string {
 	l.add("using System.Security.Cryptography.X509Certificates;")
 	l.add("using System.Text;")
 	l.add("")
+	p.noteHeaders("HttpClient refuses them unless you use a SocketsHttpHandler with RequestHeaderEncodingSelector = (_, _) => Encoding.UTF8.")
 	l.add("var handler = new HttpClientHandler();")
 	if p.authType == "digest" || p.authType == "ntlm" {
 		if p.domain != "" {
