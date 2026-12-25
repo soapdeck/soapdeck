@@ -403,10 +403,15 @@ func writeFiles(dir string, m *Manifest, before contents) (contents, error) {
 	}
 	written := contents{}
 	own := before.own()
-	taken := func(name string) bool {
+	others := map[string]bool{} // in lower case, because on Windows and macOS Add.xml and add.xml are one file
+	for f := range before {
+		if !own[f] {
+			others[strings.ToLower(f)] = true
+		}
+	}
+	taken := func(name string) bool { // the names SoapDeck gives are in lower case
 		_, now := written[name]
-		_, there := before[name]
-		return now || there && !own[name]
+		return now || others[name]
 	}
 	for _, r := range list(out.Project, "requests") {
 		rm, ok := r.(map[string]any)

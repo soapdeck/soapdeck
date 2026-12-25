@@ -82,18 +82,63 @@ func TestSyncNoticesAChangeMadeMeanwhile(t *testing.T) {
 	}
 }
 
-// On Windows and macOS, Add.xml and add.xml are one file, so writing one must not delete the other.
+// On Windows and macOS, Add.xml and add.xml are one file, so writing one must not delete the other, and the folder must
+// not count as changed afterwards.
 func TestSavingARequestFileWithCapitals(t *testing.T) {
-	dir := t.TempDir()
-	os.MkdirAll(filepath.Join(dir, "requests"), 0o755)
-	os.WriteFile(filepath.Join(dir, "requests", "Add.xml"), []byte("<old/>\n"), 0o644)
-	os.WriteFile(filepath.Join(dir, ManifestName), []byte(`{"format":"soapdeck-project","version":1,"project":{"id":"p","name":"P","requests":[{"id":"a","name":"Add","bodyFile":"requests/Add.xml"}]}}`), 0o644)
-	known, err := Sync(dir, Build(map[string]any{"id": "p", "name": "P", "requests": []any{map[string]any{"id": "a", "name": "Add", "body": "<new/>"}}}, nil), Hash(dir))
-	if err != nil || known != Hash(dir) {
-		t.Fatalf("%v, counts as changed: %v", err, known != Hash(dir))
+	for range 20 { // the order of a map once decided it
+		dir := t.TempDir()
+		write(t, filepath.Join(dir, "requests", "Add.xml"), "<old/>\n")
+		write(t, filepath.Join(dir, "wsdl", "Calc.wsdl"), "<old/>")
+		write(t, filepath.Join(dir, ManifestName), `{"format":"soapdeck-project","version":1,"project":{"id":"p","name":"P","requests":[{"id":"a","name":"Add","bodyFile":"requests/Add.xml"}]}}`)
+		m := Build(map[string]any{"id": "p", "name": "P", "requests": []any{map[string]any{"id": "a", "name": "Add", "body": "<new/>"}}}, nil)
+		m.Files = map[string]string{"wsdl/calc.wsdl": "<new/>"}
+		known, err := Sync(dir, m, Hash(dir))
+		if err != nil || known != Hash(dir) {
+			t.Fatalf("%v, counts as changed: %v", err, known != Hash(dir))
+		}
+		m, err = Read(dir)
+		if err != nil || m.Project["requests"].([]any)[0].(map[string]any)["body"] != "<new/>" {
+			t.Fatal(err, m)
+		}
 	}
-	m, err := Read(dir)
-	if err != nil || m.Project["requests"].([]any)[0].(map[string]any)["body"] != "<new/>" {
-		t.Fatal(err, m)
+}
+
+// Someone's own Add.xml must stay as it is when SoapDeck writes a request named Add: add.xml would be the same file on
+// Windows and macOS, and a git checkout can move between systems.
+func TestSavingKeepsFilesOfOthersInCapitals(t *testing.T) {
+	dir := t.TempDir()
+	if err := WriteDir(dir, Build(map[string]any{"id": "p", "name": "P", "requests": []any{}}, nil)); err != nil {
+		t.Fatal(err)
+	}
+	mine := []string{"requests/Add.xml", "scripts/P-Setup.JS", "requests/ADD-2.xml"}
+	for _, f := range mine {
+		write(t, filepath.Join(dir, f), "mine")
+	}
+	m := func(body string) *Manifest {
+		return Build(map[string]any{"id": "p", "name": "P", "requests": []any{map[string]any{"id": "a", "name": "Add", "body": body}, map[string]any{"id": "b", "name": "ADD", "body": "<b/>"}}}, nil)
+	}
+	for _, body := range []string{"<v1/>", "<v2/>"} {
+		if err := WriteDir(dir, m(body)); err != nil {
+			t.Fatal(err)
+		}
+		for _, f := range mine {
+			if b, _ := os.ReadFile(filepath.Join(dir, f)); string(b) != "mine" {
+				t.Errorf("%s was changed: %s", f, b)
+			}
+		}
+		for _, f := range []string{"add.xml", "add-2.xml"} {
+			ents, _ := os.ReadDir(filepath.Join(dir, "requests"))
+			for _, e := range ents {
+				if e.Name() == f {
+					t.Errorf("%s was written next to a file of the same name in capitals", f)
+				}
+			}
+		}
+		if got, err := Read(dir); err != nil || got.Project["requests"].([]any)[0].(map[string]any)["body"] != body || got.Project["requests"].([]any)[1].(map[string]any)["body"] != "<b/>" {
+			t.Errorf("read back: %v, %v", got, err)
+		}
+	}
+	if ents, _ := os.ReadDir(filepath.Join(dir, "requests")); len(ents) != 4 {
+		t.Errorf("files: %v", ents)
 	}
 }
