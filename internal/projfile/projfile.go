@@ -8,8 +8,6 @@ package projfile
 
 import (
 	"bytes"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -384,15 +382,15 @@ func writeIfChanged(p string, b []byte) error {
 	return os.WriteFile(p, b, 0o644)
 }
 
-// WriteDir writes the manifest as a project folder. Request bodies go to requests/*.xml and m.Files to real
-// files; request files that no longer belong to a request are removed.
-func WriteDir(dir string, m *Manifest) error {
+// writeFiles writes a project and returns the files that count for the fingerprint. It gives a request or script
+// another name if there is a file in the folder that is not SoapDeck's.
+func writeFiles(dir string, m *Manifest, before contents) (contents, error) {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return err
+		return nil, err
 	}
 	for _, rel := range []string{ManifestName, "requests", "scripts", "wsdl"} { // refuse links before changing anything
 		if _, err := inside(dir, rel); err != nil {
-			return err
+			return nil, err
 		}
 	}
 	out := *m
@@ -403,7 +401,13 @@ func WriteDir(dir string, m *Manifest) error {
 			out.Project["source"] = filepath.ToSlash(rel)
 		}
 	}
-	keep := map[string]bool{}
+	written := contents{}
+	own := before.own()
+	taken := func(name string) bool {
+		_, now := written[name]
+		_, there := before[name]
+		return now || there && !own[name]
+	}
 	for _, r := range list(out.Project, "requests") {
 		rm, ok := r.(map[string]any)
 		if !ok {
@@ -411,50 +415,43 @@ func WriteDir(dir string, m *Manifest) error {
 		}
 		body, _ := rm["body"].(string)
 		name := "requests/" + slug(str(rm, "name")) + ".xml"
-		for i := 2; keep[name]; i++ {
+		for i := 2; taken(name); i++ {
 			name = fmt.Sprintf("requests/%s-%d.xml", slug(str(rm, "name")), i)
 		}
-		keep[name] = true
 		delete(rm, "body")
 		rm["bodyFile"] = name
 		if !strings.HasSuffix(body, "\n") {
 			body += "\n"
 		}
+		written[name] = body
 		if err := writeInside(dir, name, []byte(body)); err != nil {
-			return err
+			return nil, err
 		}
 	}
 	for rel, text := range m.Files {
 		if err := writeInside(dir, rel, []byte(text)); err != nil {
-			return err
+			return nil, err
 		}
 	}
 	if err := forEachScript(out.Project, func(owner map[string]any, key, label string) error {
 		code, _ := owner[key].(string)
 		name := "scripts/" + slug(label) + ".js"
-		for i := 2; keep[name]; i++ {
+		for i := 2; taken(name); i++ {
 			name = fmt.Sprintf("scripts/%s-%d.js", slug(label), i)
 		}
-		keep[name] = true
 		delete(owner, key)
 		owner[key+"File"] = name
 		if !strings.HasSuffix(code, "\n") {
 			code += "\n"
 		}
+		written[name] = code
 		return writeInside(dir, name, []byte(code))
 	}); err != nil {
-		return err
+		return nil, err
 	}
-	for _, sub := range []struct{ dir, ext string }{{"requests", ".xml"}, {"scripts", ".js"}} {
-		if ents, err := os.ReadDir(filepath.Join(dir, sub.dir)); err == nil {
-			for _, e := range ents {
-				if !e.IsDir() && strings.HasSuffix(e.Name(), sub.ext) && !keep[sub.dir+"/"+e.Name()] {
-					_ = os.Remove(filepath.Join(dir, sub.dir, e.Name()))
-				}
-			}
-		}
-	}
-	return writeInside(dir, ManifestName, marshal(&out))
+	manifest := marshal(&out)
+	written[ManifestName] = string(manifest)
+	return written, writeInside(dir, ManifestName, manifest)
 }
 
 // Read loads a project folder (or its soapdeck.json) or a bundle file. For a folder, request bodies are read
@@ -553,32 +550,6 @@ func Parse(b []byte) (*Manifest, error) {
 // from someone else, and environments hold passwords, so an imported project asks before the first load.
 func NeedsSourceReview(project map[string]any) bool {
 	return strings.Contains(str(project, "source"), "${") || strings.Contains(str(project, "remoteSource"), "${")
-}
-
-// Hash fingerprints a project folder (manifest and request files), to notice changes made outside SoapDeck,
-// for example by a git pull. A missing folder hashes to "".
-func Hash(dir string) string {
-	b, err := readInside(dir, ManifestName)
-	if err != nil {
-		return ""
-	}
-	h := sha256.New()
-	h.Write(b)
-	for _, sub := range []string{"requests", "scripts"} {
-		p, err := inside(dir, sub)
-		if err != nil {
-			continue // a link: not read, so the folder counts as changed
-		}
-		if ents, err := os.ReadDir(p); err == nil {
-			for _, e := range ents { // ReadDir sorts by name
-				if c, err := readInside(dir, sub+"/"+e.Name()); err == nil {
-					h.Write([]byte(sub + "/" + e.Name()))
-					h.Write(c)
-				}
-			}
-		}
-	}
-	return hex.EncodeToString(h.Sum(nil))
 }
 
 // IsProjectPath reports whether p is a project folder, its soapdeck.json, or a bundle file.

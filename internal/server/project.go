@@ -7,6 +7,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -61,7 +62,8 @@ func (s *Server) manifestFor(project map[string]any, profiles []map[string]any) 
 
 func (s *Server) linkHash(id string) string { v, _ := s.DB.Meta(linkKey + id); return v }
 
-func (s *Server) setLinkHash(id, dir string) { _ = s.DB.SetMeta(linkKey+id, projfile.Hash(dir)) }
+// setLinkHash records the fingerprint of a folder as SoapDeck wrote or read it.
+func (s *Server) setLinkHash(id, hash string) { _ = s.DB.SetMeta(linkKey+id, hash) }
 
 // syncLinked writes every project that has a folder. A folder changed outside SoapDeck since it was last
 // written or read is left alone, so a git pull is never overwritten; the UI offers to reload it.
@@ -78,11 +80,11 @@ func (s *Server) syncLinked(wsJSON []byte) {
 		if dir == "" || id == "" {
 			continue
 		}
-		if known, now := s.linkHash(id), projfile.Hash(dir); known != "" && now != known {
-			continue // changed outside: status reports it
-		}
 		m, _ := s.manifestFor(p, w.Profiles)
-		err := projfile.WriteDir(dir, m)
+		hash, err := projfile.Sync(dir, m, s.linkHash(id))
+		if errors.Is(err, projfile.ErrChanged) {
+			continue // status reports it
+		}
 		s.links.mu.Lock()
 		if err != nil {
 			s.links.errs[id] = err.Error()
@@ -91,7 +93,7 @@ func (s *Server) syncLinked(wsJSON []byte) {
 		}
 		s.links.mu.Unlock()
 		if err == nil {
-			s.setLinkHash(id, dir)
+			s.setLinkHash(id, hash)
 		}
 	}
 }
@@ -120,31 +122,47 @@ func (s *Server) projectExport(w http.ResponseWriter, r *http.Request) {
 			jsonErr(w, 400, "give the full path of a folder")
 			return
 		}
-		if st, err := os.Stat(dir); err == nil && st.IsDir() {
-			if ents, _ := os.ReadDir(dir); len(ents) > 0 && !projfile.IsProjectPath(dir) {
-				if _, err := os.Stat(filepath.Join(dir, projfile.ManifestName)); err != nil {
-					// a non-empty folder that is not a project: use a subfolder named after the project
-					dir = filepath.Join(dir, safeName(str(in.Project, "name")))
-				}
+		if otherFiles(dir) {
+			dir = filepath.Join(dir, safeName(str(in.Project, "name"))) // a subfolder named after the project
+			if otherFiles(dir) {
+				jsonErr(w, 409, dir+" already has other files in it: choose an empty folder")
+				return
 			}
 		}
-		if projfile.IsProjectPath(dir) {
-			if old, err := projfile.Read(dir); err == nil && str(old.Project, "id") != str(in.Project, "id") {
+		known := projfile.Hash(dir)
+		if _, err := os.Lstat(filepath.Join(dir, projfile.ManifestName)); err == nil {
+			old, err := projfile.Read(dir)
+			if err != nil { // in the middle of a git merge, for example
+				jsonErr(w, 409, fmt.Sprintf("%s holds a project that cannot be read, so SoapDeck did not write to it. Repair its %s or choose another folder. (%v)", dir, projfile.ManifestName, err))
+				return
+			}
+			if str(old.Project, "id") != str(in.Project, "id") {
 				jsonErr(w, 409, fmt.Sprintf("%s already holds another project (%s)", dir, str(old.Project, "name")))
 				return
 			}
 		}
-		if err := projfile.WriteDir(dir, m); err != nil {
+		hash, err := projfile.Sync(dir, m, known)
+		if err != nil {
 			jsonErr(w, 500, err.Error())
 			return
 		}
-		s.setLinkHash(str(in.Project, "id"), dir)
+		s.setLinkHash(str(in.Project, "id"), hash)
 		out["path"] = dir
 	default:
 		jsonErr(w, 400, "format must be bundle or folder")
 		return
 	}
 	jsonOut(w, out)
+}
+
+// otherFiles reports whether dir is a folder that has something in it but is not a project folder.
+func otherFiles(dir string) bool {
+	ents, err := os.ReadDir(dir)
+	if err != nil || len(ents) == 0 {
+		return false
+	}
+	_, err = os.Lstat(filepath.Join(dir, projfile.ManifestName))
+	return err != nil
 }
 
 func safeName(n string) string {
@@ -204,21 +222,24 @@ func (s *Server) projectImport(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var data []byte
-	linkDir := ""
 	path := strings.Trim(strings.TrimSpace(in.Path), `"`)
 	switch {
 	case path != "" && projfile.IsProjectPath(path):
-		m, err := projfile.Read(path)
-		if err != nil {
-			jsonErr(w, 422, err.Error())
-			return
-		}
+		linkDir, hash := "", ""
 		if st, _ := os.Stat(path); st != nil && st.IsDir() {
 			linkDir = path
 		} else if filepath.Base(path) == projfile.ManifestName {
 			linkDir = filepath.Dir(path)
 		}
-		s.importManifests(w, []*projfile.Manifest{m}, nil, nil, linkDir)
+		if linkDir != "" {
+			hash = projfile.Hash(linkDir) // before reading: a change made meanwhile must show up
+		}
+		m, err := projfile.Read(path)
+		if err != nil {
+			jsonErr(w, 422, err.Error())
+			return
+		}
+		s.importManifests(w, []*projfile.Manifest{m}, nil, nil, linkDir, hash)
 		return
 	case path != "":
 		st, err := os.Stat(path)
@@ -247,7 +268,7 @@ func (s *Server) projectImport(w http.ResponseWriter, r *http.Request) {
 			jsonErr(w, 422, err.Error())
 			return
 		}
-		s.importManifests(w, res.Projects, res.Envs, res.Warnings, "")
+		s.importManifests(w, res.Projects, res.Envs, res.Warnings, "", "")
 		return
 	}
 	m, err := projfile.Parse(data)
@@ -255,10 +276,10 @@ func (s *Server) projectImport(w http.ResponseWriter, r *http.Request) {
 		jsonErr(w, 422, "not a SoapDeck project or SoapUI project: "+err.Error())
 		return
 	}
-	s.importManifests(w, []*projfile.Manifest{m}, nil, nil, "")
+	s.importManifests(w, []*projfile.Manifest{m}, nil, nil, "", "")
 }
 
-func (s *Server) importManifests(w http.ResponseWriter, ms []*projfile.Manifest, envs []map[string]any, warnings []string, linkDir string) {
+func (s *Server) importManifests(w http.ResponseWriter, ms []*projfile.Manifest, envs []map[string]any, warnings []string, linkDir, hash string) {
 	out := struct {
 		Projects       []imported       `json:"projects"`
 		Envs           []map[string]any `json:"envs"`
@@ -277,7 +298,7 @@ func (s *Server) importManifests(w http.ResponseWriter, ms []*projfile.Manifest,
 		if linkDir != "" {
 			abs, _ := filepath.Abs(linkDir)
 			m.Project["file"] = abs
-			s.setLinkHash(str(m.Project, "id"), abs)
+			s.setLinkHash(str(m.Project, "id"), hash)
 		}
 		out.SecretsMissing = append(out.SecretsMissing, m.SecretsRemoved...)
 		out.Projects = append(out.Projects, imported{m.Project, m.Profiles})
@@ -302,6 +323,7 @@ func (s *Server) projectReload(w http.ResponseWriter, r *http.Request) {
 		jsonErr(w, 400, "this project has no folder")
 		return
 	}
+	hash := projfile.Hash(dir) // before reading: a change made meanwhile must show up
 	m, err := projfile.Read(dir)
 	if err != nil {
 		jsonErr(w, 422, err.Error())
@@ -329,7 +351,7 @@ func (s *Server) projectReload(w http.ResponseWriter, r *http.Request) {
 	if projfile.NeedsSourceReview(m.Project) && (changed || in.Project["sourceReview"] == true) {
 		m.Project["sourceReview"] = true
 	}
-	s.setLinkHash(str(in.Project, "id"), dir)
+	s.setLinkHash(str(in.Project, "id"), hash)
 	jsonOut(w, imported{m.Project, m.Profiles})
 }
 
