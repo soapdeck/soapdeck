@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"hash"
 	"os"
 	"path"
 	"path/filepath"
@@ -22,6 +23,9 @@ var testHookWritten = func(string) {}
 
 // parts are the folders that hold a project's requests and scripts, and the files SoapDeck makes in them.
 var parts = []struct{ dir, ext string }{{"requests", ".xml"}, {"scripts", ".js"}}
+
+// wsdlDir holds the copies of local WSDL and XSD files, in folders of their own if the originals are.
+const wsdlDir = "wsdl"
 
 // contents are the files of a project folder that count for its fingerprint, by their path in it. It is nil when the
 // folder has no readable manifest.
@@ -45,6 +49,27 @@ func readContents(dir string) contents {
 			}
 		}
 	}
+	_ = filepath.WalkDir(filepath.Join(dir, wsdlDir), func(p string, d os.DirEntry, err error) error {
+		if err != nil {
+			return nil // no such folder, or one that cannot be read
+		}
+		rel, err := filepath.Rel(dir, p)
+		if err != nil {
+			return nil
+		}
+		rel = filepath.ToSlash(rel)
+		if rel == wsdlDir || !d.IsDir() {
+			if _, err := inside(dir, rel); err != nil { // a link, or below one
+				return nil
+			}
+		}
+		if d.Type().IsRegular() {
+			if b, err := readInside(dir, rel); err == nil {
+				c[rel] = string(b)
+			}
+		}
+		return nil
+	})
 	return c
 }
 
@@ -52,12 +77,11 @@ func (c contents) hash() string {
 	if c == nil {
 		return ""
 	}
-	h := sha256.New()
-	h.Write([]byte(c[ManifestName]))
-	for _, sub := range parts {
+	h, w := sha256.New(), sha256.New()
+	add := func(h hash.Hash, in func(f string) bool) {
 		var names []string
 		for f := range c {
-			if path.Dir(f) == sub.dir {
+			if in(f) {
 				names = append(names, f)
 			}
 		}
@@ -67,7 +91,21 @@ func (c contents) hash() string {
 			h.Write([]byte(c[f]))
 		}
 	}
-	return hex.EncodeToString(h.Sum(nil))
+	h.Write([]byte(c[ManifestName]))
+	for _, sub := range parts {
+		add(h, func(f string) bool { return path.Dir(f) == sub.dir })
+	}
+	add(w, func(f string) bool { return strings.HasPrefix(f, wsdlDir+"/") })
+	return hex.EncodeToString(h.Sum(nil)) + "-" + hex.EncodeToString(w.Sum(nil))
+}
+
+// Same reports whether a folder whose fingerprint is now is as it was when known was stored. SoapDeck 1.0.8 and earlier
+// stored only the part before the dash, without the WSDL files.
+func Same(known, now string) bool {
+	if known != "" && !strings.Contains(known, "-") {
+		now, _, _ = strings.Cut(now, "-")
+	}
+	return known == now
 }
 
 // own returns the request and script files that the folder's manifest refers to. Other files next to them are not
@@ -95,7 +133,7 @@ func (c contents) own() map[string]bool {
 	return out
 }
 
-// Hash fingerprints a project folder (manifest, requests and scripts), to notice changes made outside SoapDeck,
+// Hash fingerprints a project folder (manifest, requests, scripts and WSDL files), to notice changes made outside SoapDeck,
 // for example by a git pull. A missing folder hashes to "".
 func Hash(dir string) string { return readContents(dir).hash() }
 
@@ -110,7 +148,7 @@ func WriteDir(dir string, m *Manifest) error {
 // returns the fingerprint of what it wrote. If something else changed the folder in the meantime, Hash differs from it.
 func Sync(dir string, m *Manifest, known string) (string, error) {
 	before := readContents(dir)
-	if before.hash() != known {
+	if !Same(known, before.hash()) {
 		return "", ErrChanged
 	}
 	return writeFolder(dir, m, before)

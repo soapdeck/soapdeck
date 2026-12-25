@@ -352,6 +352,9 @@ func (s *Server) projectReload(w http.ResponseWriter, r *http.Request) {
 		m.Project["sourceReview"] = true
 	}
 	s.setLinkHash(str(in.Project, "id"), hash)
+	s.links.mu.Lock()
+	delete(s.links.docs, str(m.Project, "source")) // it may import other files now
+	s.links.mu.Unlock()
 	jsonOut(w, imported{m.Project, m.Profiles})
 }
 
@@ -401,7 +404,7 @@ func (s *Server) projectStatus(w http.ResponseWriter, r *http.Request) {
 			st["state"] = "missing"
 		case e != "":
 			st["state"], st["message"] = "error", e
-		case now != s.linkHash(id):
+		case !projfile.Same(s.linkHash(id), now):
 			st["state"] = "changed"
 		}
 		out[id] = st

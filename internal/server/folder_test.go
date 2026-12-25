@@ -124,3 +124,89 @@ func TestSaveLeavesAnUnknownFolderAlone(t *testing.T) {
 	}
 	sameFiles(t, "unknown", dir, want)
 }
+
+// A git pull that brings only a new WSDL: the saved project keeps the old one as its source, and must not write it back.
+func TestSaveLeavesAPulledWSDLAlone(t *testing.T) {
+	s, err := New(t.TempDir(), "tok")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { s.Close() })
+	h := s.Handler()
+	src, dir := t.TempDir(), filepath.Join(t.TempDir(), "p")
+	for _, f := range []string{"calc.wsdl", "common.xsd"} {
+		b, err := os.ReadFile(filepath.Join("..", "..", "testdata", f))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(src, f), b, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	p := proj("p", "P", "add")
+	p["source"] = filepath.Join(src, "calc.wsdl")
+	if c := pcall(t, h, "POST", "/api/project/export", map[string]any{"project": p, "format": "folder", "path": dir}, nil); c != 200 {
+		t.Fatal(c)
+	}
+	p["file"] = dir
+	save := func(name string) {
+		p["name"] = name
+		if c := pcall(t, h, "PUT", "/api/workspace", map[string]any{"projects": []any{p}}, nil); c != 200 {
+			t.Fatal(c)
+		}
+	}
+	state := func() string {
+		var st map[string]map[string]string
+		if c := pcall(t, h, "GET", "/api/project/status", nil, &st); c != 200 {
+			t.Fatal(c)
+		}
+		return st["p"]["state"]
+	}
+	save("P2")
+	if got := state(); got != "ok" {
+		t.Fatalf("after a save: %s", got)
+	}
+	// as SoapDeck 1.0.8 stored it
+	old, _, _ := strings.Cut(s.linkHash("p"), "-")
+	s.setLinkHash("p", old)
+	if got := state(); got != "ok" {
+		t.Fatalf("after an update: %s", got)
+	}
+	save("P3")
+	if got := state(); got != "ok" || s.linkHash("p") == old {
+		t.Fatalf("after a save after an update: %s", got)
+	}
+
+	theirs := filepath.Join(dir, "wsdl", "common.xsd")
+	b, err := os.ReadFile(theirs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(theirs, append(b, "<!-- theirs -->"...), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	want := folderFiles(t, dir)
+	if got := state(); got != "changed" {
+		t.Errorf("after a pull: %s", got)
+	}
+	save("P4")
+	sameFiles(t, "a pulled XSD", dir, want)
+
+	var re struct {
+		Project map[string]any `json:"project"`
+	}
+	if c := pcall(t, h, "POST", "/api/project/reload", map[string]any{"project": p}, &re); c != 200 {
+		t.Fatal(c)
+	}
+	if got := str(re.Project, "source"); got != filepath.Join(dir, "wsdl", "calc.wsdl") {
+		t.Errorf("source after the reload: %s", got)
+	}
+	p = re.Project
+	save("P5")
+	if got := state(); got != "ok" {
+		t.Errorf("after the reload: %s", got)
+	}
+	if got, _ := os.ReadFile(theirs); !strings.Contains(string(got), "theirs") {
+		t.Error("the pulled XSD is gone")
+	}
+}

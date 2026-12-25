@@ -429,6 +429,7 @@ func writeFiles(dir string, m *Manifest, before contents) (contents, error) {
 		}
 	}
 	for rel, text := range m.Files {
+		written[path.Clean(rel)] = text
 		if err := writeInside(dir, rel, []byte(text)); err != nil {
 			return nil, err
 		}
