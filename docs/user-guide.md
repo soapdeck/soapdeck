@@ -136,7 +136,7 @@ The **Headers** tab adds HTTP headers to the request. `Content-Type` and `SOAPAc
 
 ![Headers tab with one custom header and the collapsed request options](screenshots/headers.png)
 
-**Request options** collects per-request transport settings: the body encoding, a timeout override, whether to follow redirects (only on the same host), leaving out SOAPAction, escaping variable values as XML, and validating the body against the WSDL schema before sending. The summary line says **defaults** until you change something.
+**Request options** collects per-request transport settings: the body encoding, a timeout override, whether to follow redirects (only on the same host, and only those that send the message again: 307 and 308), leaving out SOAPAction, escaping variable values as XML, and validating the body against the WSDL schema before sending. The summary line says **defaults** until you change something.
 
 Headers that every request should carry, such as a corporate User-Agent, belong in **Settings → Settings → Default headers**.
 
