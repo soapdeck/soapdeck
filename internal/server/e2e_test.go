@@ -354,3 +354,41 @@ func TestE2EDialogs(t *testing.T) {
 		app.ServeHTTP(w, r)
 	}), "dialogs.js", &hitLog{}, map[string]string{"folder": folder})
 }
+
+// Importing curl commands and WSDL files, stopping runs, and faults from the history. See interface.js.
+func TestE2EInterface(t *testing.T) {
+	s, err := New(t.TempDir(), "e2e-token")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	service := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		w.Header().Set("Content-Type", "text/xml")
+		switch r.URL.Path {
+		case "/slow":
+			select {
+			case <-r.Context().Done():
+			case <-time.After(20 * time.Second):
+			}
+		case "/fault":
+			w.WriteHeader(500)
+			_, _ = io.WriteString(w, `<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/"><s:Body><s:Fault><faultcode>s:Client</faultcode><faultstring>No such order</faultstring></s:Fault></s:Body></s:Envelope>`)
+			return
+		}
+		_, _ = io.WriteString(w, emptyEnvelope)
+	}))
+	defer service.Close()
+	var requests, steps []any
+	for _, id := range []string{"ok", "slow", "fault"} {
+		requests = append(requests, map[string]any{"id": id, "name": "Request " + id, "body": emptyEnvelope, "endpoint": service.URL + "/" + id, "soapVersion": "1.1", "headers": []any{}, "assertions": []any{},
+			"auth": map[string]any{"type": "none"}, "security": map[string]any{}})
+		steps = append(steps, map[string]any{"id": "s-" + id, "type": "request", "requestId": id, "assertions": []any{}, "extract": []any{}})
+	}
+	ws, _ := json.Marshal(map[string]any{"projects": []any{map[string]any{"id": "p", "name": "P", "raw": true, "requests": requests,
+		"suites": []any{map[string]any{"id": "s", "name": "Suite", "vars": []any{}, "cases": []any{map[string]any{"id": "c", "name": "Case", "steps": steps}}}}}}})
+	if err := s.DB.SaveWorkspace(ws); err != nil {
+		t.Fatal(err)
+	}
+	runUI(t, s, s.Handler(), "interface.js", &hitLog{}, nil)
+}

@@ -45,6 +45,7 @@ type Server struct {
 	links   linkState
 	monitor recorder
 	mu      sync.Mutex
+	runs    runState
 	saveMu  sync.Mutex // one save of the workspace and its project folders at a time
 }
 
@@ -123,6 +124,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/api/secrets", api(s.secretsH))
 	mux.HandleFunc("/api/suite/run", api(s.suiteRun))
 	mux.HandleFunc("/api/load/run", api(s.loadRun))
+	mux.HandleFunc("POST /api/run/stop", api(s.runStop))
 	mux.HandleFunc("/api/mock/start", api(s.mockStart))
 	mux.HandleFunc("/api/mock/stop", api(s.mockStop))
 	mux.HandleFunc("/api/mock/status", api(s.mockStatus))
@@ -438,7 +440,12 @@ func (s *Server) restorable(e *store.Entry) any {
 		*store.Entry
 		RestoreBody     string `json:"restoreBody"`
 		RestoreEndpoint string `json:"restoreEndpoint"`
+		// what the fault says, for a reply that is shown again
+		FaultInfo *soapclient.Fault `json:"faultInfo,omitempty"`
 	}{Entry: e}
+	if e.Fault {
+		out.FaultInfo = soapclient.ParseFault([]byte(e.RespBody))
+	}
 	var saved suite.SavedRequest
 	if ws, err := s.loadWS(); err == nil && e.RequestID != "" {
 		for _, p := range ws.Projects {
@@ -528,12 +535,57 @@ func (s *Server) mockStatus(w http.ResponseWriter, r *http.Request) {
 	jsonOut(w, map[string]any{"status": s.Mocks.Status(id), "log": log})
 }
 
+// runState holds the suites and load tests that are running, by the id the window gave them.
+type runState struct {
+	mu   sync.Mutex
+	stop map[string]context.CancelFunc
+}
+
+// start returns the context of a run. It ends when the window closes the connection, or with runStop.
+func (r *runState) start(ctx context.Context, id string) (context.Context, func()) {
+	ctx, cancel := context.WithCancel(ctx)
+	if id == "" {
+		return ctx, cancel
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.stop == nil {
+		r.stop = map[string]context.CancelFunc{}
+	}
+	r.stop[id] = cancel
+	return ctx, func() {
+		cancel()
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		delete(r.stop, id)
+	}
+}
+
+// runStop ends a run early. Its own connection stays open for the results so far.
+func (s *Server) runStop(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		RunID string `json:"runId"`
+	}
+	if err := jsonx.Decode(io.LimitReader(r.Body, 1<<10), &in); err != nil {
+		jsonErr(w, 400, err.Error())
+		return
+	}
+	s.runs.mu.Lock()
+	stop := s.runs.stop[in.RunID]
+	s.runs.mu.Unlock()
+	if stop != nil {
+		stop()
+	}
+	jsonOut(w, map[string]bool{"stopped": stop != nil})
+}
+
 // suiteRun streams test-suite progress as newline-delimited JSON events.
 func (s *Server) suiteRun(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		ProjectID string            `json:"projectId"`
 		SuiteID   string            `json:"suiteId"`
 		CaseID    string            `json:"caseId"`
+		RunID     string            `json:"runId"`
 		EnvID     string            `json:"envId"`
 		Vars      map[string]string `json:"vars"`
 	}
@@ -556,7 +608,9 @@ func (s *Server) suiteRun(w http.ResponseWriter, r *http.Request) {
 			fl.Flush()
 		}
 	}
-	_, err = suite.Run(r.Context(), ws, in.ProjectID, in.SuiteID, suite.Options{EnvID: in.EnvID, Vars: in.Vars, CaseID: in.CaseID, Emit: emit})
+	ctx, done := s.runs.start(r.Context(), in.RunID)
+	defer done()
+	_, err = suite.Run(ctx, ws, in.ProjectID, in.SuiteID, suite.Options{EnvID: in.EnvID, Vars: in.Vars, CaseID: in.CaseID, Emit: emit})
 	if err != nil {
 		_ = enc.Encode(map[string]string{"type": "error", "error": err.Error()})
 	}
@@ -567,6 +621,7 @@ func (s *Server) loadRun(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		ProjectID string            `json:"projectId"`
 		RequestID string            `json:"requestId"`
+		RunID     string            `json:"runId"`
 		EnvID     string            `json:"envId"`
 		Vars      map[string]string `json:"vars"`
 		Config    loadtest.Config   `json:"config"`
@@ -590,7 +645,9 @@ func (s *Server) loadRun(w http.ResponseWriter, r *http.Request) {
 			fl.Flush()
 		}
 	}
-	if _, err = loadtest.Run(r.Context(), ws, in.ProjectID, in.RequestID, in.Vars, in.EnvID, in.Config, emit); err != nil {
+	ctx, done := s.runs.start(r.Context(), in.RunID)
+	defer done()
+	if _, err = loadtest.Run(ctx, ws, in.ProjectID, in.RequestID, in.Vars, in.EnvID, in.Config, emit); err != nil {
 		_ = enc.Encode(map[string]string{"type": "error", "error": err.Error()})
 	}
 }

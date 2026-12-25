@@ -1587,7 +1587,7 @@ function renderSuite(p, su, ed) {
     const load=document.createElement('button');load.innerHTML=icon('zap')+' Load test case';
     load.onclick=()=>openLoad(cs); bar.append(load);
   }
-  if (running) $('#sstop', bar).onclick = () => st.run.ctl.abort(); else $('#srun', bar).onclick = () => runSuite(p, su);
+  if (running) $('#sstop', bar).onclick = () => stopRun(st.run); else $('#srun', bar).onclick = () => runSuite(p, su);
   $('#sjun', bar).onclick = () => { const l = document.createElement('a'); l.href = URL.createObjectURL(new Blob([st.run.junit], { type: 'application/xml' })); l.download = su.name.replace(/\W+/g, '_') + '-junit.xml'; l.click(); };
   $('#scli', bar).onclick = () => copyCommand(() => `soapdeck test -project ${cliArg(p, cliProject(p))} -suite ${cliArg(su)}${cliEnv()} -junit report.xml`);
 
@@ -1713,13 +1713,23 @@ function renderSteps(p, su, cs, st, host) {
   $('#addset', add).onclick = () => { const s = { id: uid(), type: 'set', set: [{ k: '', v: '' }] }; cs.steps.push(s); st.selStep = s.id; save(); renderEditor(); };
 }
 
+// Ends a suite or load test. The server then sends the results so far; without an answer, or when asked again, the
+// connection is closed.
+async function stopRun(run) {
+  if (run.stopping) return run.ctl.abort();
+  run.stopping = true;
+  const giveUp = setTimeout(() => run.ctl.abort(), 10000);
+  try { await api('run/stop', { body: { runId: run.id } }); } catch { run.ctl.abort(); }
+  while (run.running) await new Promise(ok => setTimeout(ok, 100));
+  clearTimeout(giveUp);
+}
 async function runSuite(p, su, caseId) {
   const st = suiteSt[su.id] = suiteSt[su.id] || {};
-  const run = st.run = { running: true, cases: [], summary: null, error: null, junit: null, ctl: new AbortController(), open: st.run ? st.run.open : null };
+  const run = st.run = { running: true, cases: [], summary: null, error: null, junit: null, ctl: new AbortController(), id: uid(), open: st.run ? st.run.open : null };
   if (activeReq === 'suite:' + su.id) renderEditor(); else openSuite(su.id);
   try {
     await flushSave();
-    const r = await fetch('/api/suite/run', { method: 'POST', headers: { 'X-SoapDeck-Token': TOKEN, 'Content-Type': 'application/json' }, body: JSON.stringify({ projectId: p.id, suiteId: su.id, caseId: caseId || '', envId: ws.activeEnv }), signal: run.ctl.signal });
+    const r = await fetch('/api/suite/run', { method: 'POST', headers: { 'X-SoapDeck-Token': TOKEN, 'Content-Type': 'application/json' }, body: JSON.stringify({ projectId: p.id, suiteId: su.id, caseId: caseId || '', runId: run.id, envId: ws.activeEnv }), signal: run.ctl.signal });
     if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || r.statusText);
     const reader = r.body.getReader(), dec = new TextDecoder(); let buf = '';
     for (;;) {
@@ -1750,6 +1760,7 @@ function renderSuiteResults(su) {
   const b = div('body'); host.append(b);
   if (!run) { b.innerHTML = '<div class="muted">Run the suite to see results here. The same suite runs headlessly in CI with <code>soapdeck test</code> (button “CLI”).</div>'; return; }
   if (run.error) b.append(div('err', esc(run.error)));
+  if (sm && sm.stopped) b.append(div('muted', 'Stopped early; results cover what ran.'));
   run.cases.forEach((c, ci) => {
     const title = esc(c.name) + (c.iteration ? ` <span class="badge">row ${c.iteration}</span>` : '');
     const h = div('node'); h.innerHTML = `<span class="tw ${SCLS[c.status] || ''}">${SICON[c.status] || '…'}</span><span class="t"><b>${title}</b></span><span class="muted">${c.durationMs != null ? c.durationMs + ' ms' : ''}</span>`;
@@ -1812,7 +1823,7 @@ function renderLoad(p, r, ed, su) {
   bar.innerHTML = `<span class="m ic-chip">${icon('zap')}</span><input value="Load test: ${esc(r.name)}" disabled><span class="muted" style="align-self:center">env: ${esc((ws.envs.find(e => e.id === ws.activeEnv) || {}).name || '-')}</span>
     ${running ? `<button id="lstop" class="danger">${icon('stop')} Stop</button>` : `<button id="lrun" class="primary">${icon('play')} Start</button>`}<button id="lcli" class="ghost" title="Copy the command for CI">CLI</button>`;
   ed.append(bar);
-  if (running) $('#lstop', bar).onclick = () => run.ctl.abort(); else $('#lrun', bar).onclick = () => runLoad(p, r);
+  if (running) $('#lstop', bar).onclick = () => stopRun(run); else $('#lrun', bar).onclick = () => runLoad(p, r);
   $('#lcli', bar).onclick = () => copyCommand(() => {
     const target = su ? `-suite ${cliArg(su)} -case ${cliArg(r)}` : `-request ${cliArg(r)}`;
     const num = (flag, v) => { v = parseFloat(v); return v > 0 ? ` -${flag} ${v}` : ''; }; // a project file can hold anything here
@@ -1859,11 +1870,11 @@ function renderLoadOut(r) {
 
 async function runLoad(p, r) {
   const st = loadSt[r.id] = loadSt[r.id] || {};
-  const run = st.run = { running: true, series: [], total: 0, errors: 0, result: null, error: null, ctl: new AbortController() };
+  const run = st.run = { running: true, series: [], total: 0, errors: 0, result: null, error: null, ctl: new AbortController(), id: uid() };
   renderEditor();
   try {
     await flushSave();
-    const resp = await fetch('/api/load/run', { method: 'POST', headers: { 'X-SoapDeck-Token': TOKEN, 'Content-Type': 'application/json' }, body: JSON.stringify({ projectId: p.id, requestId: r.load.caseId?'':r.id, envId: ws.activeEnv, config: r.load }), signal: run.ctl.signal });
+    const resp = await fetch('/api/load/run', { method: 'POST', headers: { 'X-SoapDeck-Token': TOKEN, 'Content-Type': 'application/json' }, body: JSON.stringify({ projectId: p.id, requestId: r.load.caseId?'':r.id, runId: run.id, envId: ws.activeEnv, config: r.load }), signal: run.ctl.signal });
     if (!resp.ok) throw new Error((await resp.json().catch(() => ({}))).error || resp.statusText);
     const reader = resp.body.getReader(), dec = new TextDecoder(); let buf = '';
     for (;;) {
@@ -1872,7 +1883,7 @@ async function runLoad(p, r) {
       let i; while ((i = buf.indexOf('\n')) >= 0) {
         const line = buf.slice(0, i); buf = buf.slice(i + 1); if (!line.trim()) continue;
         const ev = JSON.parse(line);
-        if (ev.type === 'tick') { run.series.push(ev.tick); run.total = ev.total; run.errors = ev.errors; }
+        if (ev.type === 'tick') { run.series.push(ev.tick); run.total = ev.total || 0; run.errors = ev.errors || 0; }
         else if (ev.type === 'done') run.result = ev.result;
         else if (ev.type === 'error') run.error = ev.error;
       }
@@ -1887,63 +1898,139 @@ async function runLoad(p, r) {
 const ENV11 = 'http://schemas.xmlsoap.org/soap/envelope/', ENV12 = 'http://www.w3.org/2003/05/soap-envelope';
 const rawTemplate = ver => `<soapenv:Envelope xmlns:soapenv="${ver === '1.2' ? ENV12 : ENV11}">\n  <soapenv:Header/>\n  <soapenv:Body>\n    \n  </soapenv:Body>\n</soapenv:Envelope>`;
 
-// Splits a shell command line into words (quotes, backslash escapes, $'..', line continuations).
-function shellWords(s) {
-  s = s.replace(/\\\r?\n/g, ' ').replace(/\^\r?\n/g, ' ').replace(/`\r?\n/g, ' ');
-  const out = []; let cur = null, i = 0;
+// Splits a command into words the way its shell does: sh by default, or cmd.exe and PowerShell when it was copied for them.
+// $NAME becomes ${NAME}, a variable here too; vars collects those names.
+function shellWords(s, vars = []) {
+  if (/\^"|\^[ \t]*\r?\n/.test(s) && !/\\\r?\n|\$'/.test(s)) return cmdWords(s);
+  const ps = /`[ \t]*\r?\n/.test(s) && !/\\\r?\n|\$'/.test(s);
+  if (ps) s = s.replace(/`[ \t]*\r?\n/g, ' ');
+  const out = []; let cur = null, i = 0, m;
   const push = () => { if (cur !== null) { out.push(cur); cur = null; } };
+  const joins = () => { const nl = !ps && /^\\\r?\n/.exec(s.slice(i, i + 3)); if (nl) i += nl[0].length; return !!nl; }; // the line goes on
+  const variable = () => {
+    if (ps || !(m = /^\$(?:([A-Za-z_]\w*)|\{([A-Za-z_]\w*)\})/.exec(s.slice(i, i + 200)))) return false;
+    cur += '${' + (m[1] || m[2]) + '}'; vars.push(m[1] || m[2]); i += m[0].length; return true;
+  };
   while (i < s.length) {
     const c = s[i];
+    if (joins()) continue;
+    if (c === '\n') { push(); if (out.length) break; i++; continue; } // the next line is another command
     if (/\s/.test(c)) { push(); i++; continue; }
+    if (cur === null && (m = /^(?:\||\|\||&&?|;|\d?>>?(?:&\d)?|<)(?=\s|$)/.exec(s.slice(i, i + 10)))) break; // the rest is not for curl
     cur = cur ?? '';
-    if (c === "'" || (c === '$' && s[i + 1] === "'")) {
-      const ansi = c === '$'; i += ansi ? 2 : 1;
-      while (i < s.length && s[i] !== "'") {
-        if (ansi && s[i] === '\\' && i + 1 < s.length) { const n = s[i + 1]; cur += n === 'n' ? '\n' : n === 't' ? '\t' : n === 'r' ? '\r' : n; i += 2; } else cur += s[i++];
-      }
+    if (c === "'") {
+      for (i++; i < s.length && (s[i] !== "'" || (ps && s[i + 1] === "'" && ++i)); i++) cur += s[i];
       i++;
+    } else if (!ps && c === '$' && s[i + 1] === "'") {
+      let raw = '';
+      for (i += 2; i < s.length && s[i] !== "'"; i++) { raw += s[i]; if (s[i] === '\\' && i + 1 < s.length) raw += s[++i]; }
+      i++; cur += ansiText(raw);
     } else if (c === '"') {
       i++;
-      while (i < s.length && s[i] !== '"') { if (s[i] === '\\' && /["\\$`]/.test(s[i + 1] || '')) i++; cur += s[i++]; }
+      while (i < s.length && s[i] !== '"') { if (joins()) continue; if (ps ? s[i] === '`' : s[i] === '\\' && /["\\$`]/.test(s[i + 1] || '')) i++; else if (variable()) continue; cur += s[i++] ?? ''; }
       i++;
-    } else if (c === '\\' && i + 1 < s.length) { cur += s[i + 1]; i += 2; } else { cur += c; i++; }
+    } else if (!ps && c === '\\' && i + 1 < s.length) { cur += s[i + 1]; i += 2; } else if (!variable()) { cur += c; i++; }
   }
   push();
   return out;
 }
 
+// The text in $'…'. \x and octal numbers are bytes, which together make UTF-8.
+function ansiText(raw) {
+  const plain = { n: '\n', t: '\t', r: '\r', a: '\x07', b: '\b', e: '\x1b', E: '\x1b', f: '\f', v: '\v' };
+  return raw.replace(/(?:\\x[0-9a-f]{1,2}|\\[0-7]{1,3})+/gi, run => new TextDecoder().decode(new Uint8Array([...run.matchAll(/\\x([0-9a-f]{1,2})|\\([0-7]{1,3})/gi)].map(x => x[1] ? parseInt(x[1], 16) : parseInt(x[2], 8)))).replace(/\\/g, '\\\\'))
+    .replace(/\\(?:u([0-9a-f]{1,4})|U([0-9a-f]{1,8})|([\s\S]))/gi, (all, u, U, c) => {
+      const code = u !== undefined && all[1] === 'u' ? parseInt(u, 16) : U !== undefined ? parseInt(U, 16) : -1;
+      return code < 0 ? plain[c] ?? c ?? all : code < 0x10000 ? String.fromCharCode(code) : code <= 0x10ffff ? String.fromCodePoint(code) : '\ufffd';
+    });
+}
+
+// cmd.exe takes off the carets, then the program splits the line: \" and "" in quotes are a quote.
+function cmdWords(s) {
+  let line = '', quoted = false;
+  for (let i = 0; i < s.length; i++) {
+    const c = s[i];
+    if (c === '^' && !quoted) {
+      const nl = /^[ \t]*\r?\n/.exec(s.slice(i + 1, i + 50));
+      i += nl ? nl[0].length + 1 : 1;
+      if (s[i] === '\r' && s[i + 1] === '\n') i++;
+      line += s[i] ?? '';
+      continue;
+    }
+    if (c === '\n' && !quoted) { if (line.trim()) break; continue; }
+    if (c === '"') quoted = !quoted;
+    line += c;
+  }
+  const out = []; let cur = null; quoted = false;
+  for (let i = 0; i < line.length; i++) {
+    const c = line[i];
+    if (!quoted && (c === ' ' || c === '\t')) { if (cur !== null) out.push(cur); cur = null; continue; }
+    cur = cur ?? '';
+    const back = /^\\+(?=")/.exec(line.slice(i));
+    if (back) { cur += '\\'.repeat(back[0].length >> 1); i += back[0].length; if (back[0].length % 2) { cur += '"'; continue; } }
+    if (line[i] !== '"') cur += line[i];
+    else if (quoted && line[i + 1] === '"') { cur += '"'; i++; } else quoted = !quoted;
+  }
+  if (cur !== null) out.push(cur);
+  return out;
+}
+
+const CURL_VALUES = /^--(header|data|data-ascii|data-binary|data-raw|data-urlencode|json|user|request|url|cookie|cookie-jar|user-agent|referer|cert|key|pass|cacert|capath|cert-type|key-type|proxy|proxy-user|noproxy|connect-timeout|max-time|resolve|connect-to|output|output-dir|write-out|retry|retry-delay|retry-max-time|form|form-string|upload-file|oauth2-bearer|tls-max|ciphers|interface|range|dump-header|config|netrc-file|limit-rate|max-redirs|unix-socket|service-name|trace|trace-ascii|stderr)$/;
+const CURL_SHORT = { H: 'header', d: 'data', u: 'user', X: 'request', b: 'cookie', c: 'cookie-jar', A: 'user-agent', e: 'referer', E: 'cert', x: 'proxy', U: 'proxy-user', m: 'max-time', o: 'output', w: 'write-out', F: 'form', T: 'upload-file', r: 'range', D: 'dump-header', K: 'config', k: 'insecure', C: 'continue-at', P: 'ftp-port', Q: 'quote', t: 'telnet-option', y: 'speed-time', Y: 'speed-limit', z: 'time-cond' };
+
 // Reads a curl command line into a request description. Throws when there is no URL.
 function parseCurl(text) {
-  const w = shellWords(text.trim());
-  if (w[0] && /^curl(\.exe)?$/i.test(w[0])) w.shift();
-  const r = { endpoint: '', headers: [], body: '', action: '', soapVersion: '', auth: null, notes: [] };
-  const data = [];
+  // <<'END' … END gives the body for "--data-binary @-"
+  let stdin = null; const vars = [];
+  text = text.trim().replace(/^[$>%#]\s+(?=\S)/, '').replace(/<<-?[ \t]*(["']?)([\w.-]+)\1([^\n]*)\n([\s\S]*?)(?:^|\n)\2[ \t]*\r?(?=\n|$)/, (_, q, end, rest, body) => { stdin = body.replace(/\r$/, ''); return rest; });
+  const w = shellWords(text, vars);
+  const named = /^(.*[\\/])?curl(\.exe)?$/i.test(w[0] || ''); if (named) w.shift();
+  const r = { endpoint: '', headers: [], body: '', action: '', soapVersion: '', auth: null, notes: [], timeoutSec: 0 };
+  const data = []; let scheme = 'basic', user = null;
+  const use = (opt, v) => {
+    if (opt === 'header') r.headers.push(v);
+    else if (/^data(-ascii|-binary|-raw)?$|^json$/.test(opt)) data.push(opt === 'data-raw' ? { v } : v === '@-' && stdin !== null ? { v: stdin } : { v, file: v.startsWith('@') });
+    else if (opt === 'user') user = v;
+    else if (/^(basic|digest|ntlm)$/.test(opt)) scheme = opt;
+    else if (opt === 'oauth2-bearer') r.auth = { type: 'bearer', token: v };
+    else if (opt === 'url') r.endpoint = v;
+    else if (opt === 'user-agent') r.headers.push('User-Agent: ' + v);
+    else if (opt === 'referer') r.headers.push('Referer: ' + v);
+    else if (opt === 'cookie') { if (v.includes('=')) r.headers.push('Cookie: ' + v); else r.notes.push('The cookies in the file ' + v + ' were not imported.'); }
+    else if (opt === 'max-time') r.timeoutSec = Math.min(Math.ceil(parseFloat(v)) || 0, 86400);
+    else if (opt === 'insecure') r.notes.push('-k (skip TLS verification) was ignored: set it on a connection profile.');
+    else if (/^(cert|key|pass|cacert|capath|cert-type|key-type|proxy|proxy-user|connect-timeout|resolve|connect-to)$/.test(opt)) r.notes.push(`--${opt} was ignored: configure it on a connection profile.`);
+    else if (/^(form|form-string|upload-file|data-urlencode|config)$/.test(opt)) r.notes.push(`--${opt} was not imported.`);
+    // others (-s, -v, -i, --compressed, …) do not change the request
+  };
   for (let i = 0; i < w.length; i++) {
-    const a = w[i], val = () => w[++i] ?? '';
-    let m;
-    if (a === '-H' || a === '--header') r.headers.push(val());
-    else if ((m = a.match(/^--header=(.*)$/s))) r.headers.push(m[1]);
-    else if (a === '-d' || a === '--data' || a === '--data-binary' || a === '--data-raw' || a === '--data-ascii') data.push(val());
-    else if ((m = a.match(/^--data(?:-binary|-raw|-ascii)?=(.*)$/s))) data.push(m[1]);
-    else if (a === '-u' || a === '--user') { const u = val(), k = u.indexOf(':'); r.auth = { type: 'basic', username: k < 0 ? u : u.slice(0, k), password: k < 0 ? '' : u.slice(k + 1) }; }
-    else if (a === '-X' || a === '--request' || a === '--url') { const v = val(); if (a === '--url') r.endpoint = v; }
-    else if (a === '-k' || a === '--insecure') r.notes.push('-k (skip TLS verification) was ignored: set it on a connection profile');
-    else if (/^--(cert|key|cacert|cert-type|proxy|connect-timeout|max-time|resolve)$/.test(a) || a === '-E' || a === '-x' || a === '-m') { r.notes.push(a + ' was ignored: configure it on a connection profile'); val(); }
-    else if (/^https?:\/\//i.test(a)) r.endpoint = a;
-    // other flags (-s, -v, -i, --compressed, ...) are irrelevant here
+    const a = w[i], long = /^--([\w-]+)(?:=([\s\S]*))?$/.exec(a);
+    if (long) { const takes = CURL_VALUES.test('--' + long[1]); use(long[1], long[2] ?? (takes ? w[++i] ?? '' : '')); }
+    else if (/^-[^-]/.test(a)) { // -sSd 'body', -H'a: b'
+      for (let k = 1; k < a.length; k++) {
+        const opt = CURL_SHORT[a[k]]; if (!opt) continue;
+        if (opt === 'insecure') { use(opt); continue; }
+        use(opt, k + 1 < a.length ? a.slice(k + 1) : w[++i] ?? ''); break;
+      }
+    } else if (/^https?:\/\//i.test(a)) r.endpoint = a;
+    else if (named && !r.endpoint && /^[^\s\\"'<^-]\S*$/.test(a)) r.endpoint = a;
   }
   if (!r.endpoint) throw new Error('No URL found in the curl command');
-  const fileRef = data.find(d => d.startsWith('@'));
-  if (fileRef) r.notes.push(`body ${fileRef} refers to a file and was not imported: paste its content into the Body tab`);
-  r.body = data.filter(d => !d.startsWith('@')).join('');
+  if (!/^[a-z][a-z0-9+.-]*:\/\//i.test(r.endpoint) && !r.endpoint.startsWith('${')) r.endpoint = 'http://' + r.endpoint;
+  if (user !== null) { const k = user.indexOf(':'); r.auth = { type: scheme, username: k < 0 ? user : user.slice(0, k), password: k < 0 ? '' : user.slice(k + 1) }; }
+  const fileRef = data.find(d => d.file);
+  if (fileRef) r.notes.push(`The body in ${fileRef.v.slice(1) === '-' ? 'the standard input' : 'the file ' + fileRef.v.slice(1)} was not imported: paste its content into the Body tab.`);
+  r.body = data.filter(d => !d.file).map(d => d.v).join('&');
+  if (vars.length) r.notes.push('It uses shell variables, so give these a value in an environment: ' + [...new Set(vars)].join(', ') + '.');
   const hs = [];
   for (const h of r.headers) {
-    const k = h.indexOf(':'); if (k < 0) continue;
+    const k = h.indexOf(':'); if (k < 1) continue;
     const name = h.slice(0, k).trim(), v = h.slice(k + 1).trim(), ln = name.toLowerCase();
     if (ln === 'content-type') {
       if (/soap\+xml/i.test(v)) r.soapVersion = '1.2';
       const am = v.match(/action="?([^";]*)"?/i); if (am) r.action = am[1];
     } else if (ln === 'soapaction') r.action = v.replace(/^"(.*)"$/, '$1');
+    else if (!v || /^(content-length|accept-encoding|connection|transfer-encoding)$/.test(ln)) { /* SoapDeck sets these itself */ }
     else if (ln === 'accept' && /soap|xml|\*\/\*/.test(v)) { /* default */ }
     else if (ln === 'authorization' && /^basic /i.test(v) && !r.auth) { try { const d = atob(v.slice(6).trim()), k2 = d.indexOf(':'); r.auth = { type: 'basic', username: d.slice(0, k2), password: d.slice(k2 + 1) }; } catch { hs.push({ k: name, v }); } }
     else if (ln === 'authorization' && /^bearer /i.test(v) && !r.auth) r.auth = { type: 'bearer', token: v.slice(7).trim() };
@@ -1999,6 +2086,7 @@ function newRawRequest(target) {
         headers: parsed ? parsed.headers : [], auth: parsed && parsed.auth ? Object.assign({ type: 'none' }, parsed.auth) : { type: 'none' },
         security: { usernameToken: false, passwordType: 'text', nonce: false, created: false, timestamp: false, mustUnderstand: false, addressing: false },
         assertions: [{ type: 'status', value: '200' }, { type: 'noFault', value: '' }],
+        ...(parsed && parsed.timeoutSec && parsed.timeoutSec !== 60 ? { transport: { timeoutSec: parsed.timeoutSec } } : {}),
       };
       p.requests.push(r); collapsed[p.id] = false; save(); closeModal(); openReq(r.id);
     };
@@ -2686,7 +2774,7 @@ async function showHistory(requestId) {
     $('#hdel', c).onclick = async () => { await api('history?id=' + id, { method: 'DELETE' }); home(c); };
     if (f) {
       $('#hresp', c).onclick = () => {
-        results[f.r.id] = { response: { status: e.status, statusText: e.error ? 'Error' : String(e.status), headers: e.respHeaders || {}, body: e.respBody || '', durationMs: e.durationMs, size: (e.respBody || '').length, fault: e.fault ? { string: 'SOAP Fault' } : undefined, sentUrl: e.endpoint, sentHeaders: e.reqHeaders || {}, sentBody: e.reqBody || '' }, assertions: [] };
+        results[f.r.id] = { response: { status: e.status, statusText: e.error ? 'Error' : String(e.status), headers: e.respHeaders || {}, body: e.respBody || '', durationMs: e.durationMs, size: (e.respBody || '').length, fault: e.fault ? e.faultInfo || { code: 'SOAP Fault', reason: 'its details are not in the stored response' } : undefined, sentUrl: e.endpoint, sentHeaders: e.reqHeaders || {}, sentBody: e.reqBody || '' }, assertions: [] };
         if (e.error) results[f.r.id] = { error: e.error };
         ui[f.r.id] = Object.assign(ui[f.r.id] || { req: 'body' }, { res: 'body' });
         closeModal(); openReq(f.r.id); toast('Showing the stored response from ' + hFmt(e));

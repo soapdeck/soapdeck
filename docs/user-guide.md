@@ -79,7 +79,7 @@ Change the assertion to `43` and send again. HTTP still says 200, but the XPath 
 
 **From a WSDL.** Click **Add WSDL**. Enter the WSDL URL, or click **Choose file** for a local file. If the WSDL imports other files by relative path, use **Choose folder** so SoapDeck can find them. If fetching the WSDL needs a client certificate, pick the connection profile in the same dialog. Open an operation in the tree: SoapDeck fills in a sample envelope with every element, marking optional and repeating ones in comments.
 
-**Without a WSDL.** Click **Raw request** and paste a SOAP envelope or a curl command into **Import**. Check the endpoint, SOAP version and action, then click **Create**.
+**Without a WSDL.** Click **Raw request** and paste a SOAP envelope or a curl command into **Import**. Commands copied from a browser's developer tools work too, for bash, cmd and PowerShell. Check the endpoint, SOAP version and action, then click **Create**.
 
 **From SoapUI.** Click **Import project** in the Add WSDL dialog or on the welcome screen, and select a `*-soapui-project.xml` file. Requests, test suites, mocks and environments come across. Read the import warnings: Groovy scripts arrive as disabled JavaScript steps with the Groovy in a comment, ready to port with the [scripting guide](scripting.md#moving-from-soapui-groovy).
 
