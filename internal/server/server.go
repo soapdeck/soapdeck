@@ -273,6 +273,7 @@ func (s *Server) loadWSDL(w http.ResponseWriter, r *http.Request) {
 		jsonOut(w, map[string]string{"source": local})
 		return
 	}
+	wsdl.ForgetSchema(source) // the project is loaded or reloaded: checks must use what the WSDL says now
 	d, err := wsdl.Load(source, c)
 	if err != nil {
 		jsonErr(w, 422, err.Error())
