@@ -28,6 +28,7 @@ These are the security properties SoapDeck aims for. A way around any of them is
 - The HTML preview of responses runs in a sandboxed frame with scripts and remote content blocked.
 - The MCP server is read-only unless started with `-allow-send`, and only sends to hosts allowed with `-allow-host` when that is set. Without it, saved logins and variables only go to hosts that the projects use. An address the agent gives to `load_wsdl` is held to the same hosts and never gets variables filled in.
 - An imported project is only ever written to a folder you picked, and symbolic links inside project folders are not followed. In that folder, SoapDeck removes only files it wrote itself.
+- Loading a WSDL stops at 2,000 documents or 256 MB, and reading a reply at 64 MB, so a server cannot fill the memory with them.
 - A redirect to another host, or from https to http, is not followed when sending a message.
 - Commands and code that SoapDeck writes for you to copy treat names, addresses and messages from a project as text, so a shell or compiler finds nothing to run in them. Your own code templates decide their quoting themselves.
 - When a project folder changes outside SoapDeck, for example after a `git pull`, reloading it does not bring your saved passwords into requests that go to another server, through another proxy or with fewer certificate checks before you have seen the change and agreed. This includes hosts that come from variables the project sets.
