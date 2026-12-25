@@ -513,7 +513,8 @@ func (s *Server) mockStart(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := cfg.ID
-	cfg.WSDL = func() (*wsdl.Published, error) { return s.publishWSDL(id) }
+	pub := &wsdl.Publisher{}
+	cfg.WSDL = func() (*wsdl.Published, error) { return s.publishWSDL(id, pub) }
 	st, err := s.Mocks.Start(cfg)
 	if err != nil {
 		jsonErr(w, 422, err.Error())
@@ -523,7 +524,7 @@ func (s *Server) mockStart(w http.ResponseWriter, r *http.Request) {
 }
 
 // publishWSDL reads the WSDL of a project as it is saved, for the clients of its mock.
-func (s *Server) publishWSDL(projectID string) (*wsdl.Published, error) {
+func (s *Server) publishWSDL(projectID string, pub *wsdl.Publisher) (*wsdl.Published, error) {
 	ws, err := s.loadWS()
 	if err != nil {
 		return nil, err
@@ -539,11 +540,9 @@ func (s *Server) publishWSDL(projectID string) (*wsdl.Published, error) {
 	if e := ws.Env(""); e != nil {
 		vars = e.Vars
 	}
-	c, err := suite.TargetFor(ws, p, &suite.SavedRequest{}).Conn.Client(vars)
-	if err != nil {
-		return nil, err
-	}
-	return wsdl.Publish(suite.Substitute(p.Source, vars), c)
+	return pub.Get(suite.Substitute(p.Source, vars), func() (*http.Client, error) {
+		return suite.TargetFor(ws, p, &suite.SavedRequest{}).Conn.Client(vars)
+	})
 }
 
 func (s *Server) mockStop(w http.ResponseWriter, r *http.Request) {

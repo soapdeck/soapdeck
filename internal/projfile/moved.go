@@ -35,7 +35,7 @@ func Agreement(list []Moved) string {
 
 // checked are the keys that decide where a request goes. Go reads JSON keys in any letter case, so another spelling in
 // a project file would be used by the test runner without being seen here.
-var checked = []string{"requests", "suites", "cases", "steps", "id", "name", "endpoint", "profileId", "vars", "set", "k", "v",
+var checked = []string{"headers", "requests", "suites", "cases", "steps", "id", "name", "endpoint", "profileId", "vars", "set", "k", "v",
 	"extract", "var", "from", "expr", "data", "type", "script", "setupScript", "teardownScript"}
 
 func dropSpellings(v any) {
@@ -104,6 +104,27 @@ func server(address string) (string, []string) {
 		return s, varNames(s)
 	}
 	return s[:cut], names
+}
+
+// destination is the server of a request, with the site it names in a Host header: a shared server passes the message on
+// to that. The second value is the way to show it.
+func destination(request map[string]any) (to, shown string, names []string) {
+	to, names = server(str(request, "endpoint"))
+	shown = readable(to)
+	if to == "" {
+		return
+	}
+	for _, h := range list(request, "headers") {
+		m, _ := h.(map[string]any)
+		host := lowerHost(strings.TrimSpace(str(m, "v")))
+		if _, own, _ := strings.Cut(to, "://"); !strings.EqualFold(strings.TrimSpace(str(m, "k")), "Host") || host == "" || host == own {
+			continue
+		}
+		to += "\nHost: " + host
+		shown += " as " + strings.TrimPrefix(readable("http://"+host), "http://")
+		names = append(names, varNames(host)...)
+	}
+	return
 }
 
 // lowerHost lowers the letters outside ${variables}: hosts have no letter case, names of variables do.
@@ -272,7 +293,7 @@ func MovedRequests(project, old map[string]any, profiles map[string]map[string]a
 	counterpart := counterparts(list(old, "requests"))
 	for _, r := range list(old, "requests") {
 		if m, ok := r.(map[string]any); ok {
-			s, _ := server(str(m, "endpoint"))
+			s, _, _ := destination(m)
 			known[s] = true
 			ways[protection(profile(old, m))] = true
 		}
@@ -282,14 +303,14 @@ func MovedRequests(project, old map[string]any, profiles map[string]map[string]a
 		if !ok {
 			continue
 		}
-		to, names := server(str(m, "endpoint"))
+		to, shown, names := destination(m)
 		why, detail := now.changes(before, names)
 		way := protection(profile(project, m))
-		out := Moved{Request: str(m, "name"), To: readable(to), detail: to + "\n" + strings.Join(detail, "\n")}
+		out := Moved{Request: str(m, "name"), To: shown, detail: to + "\n" + strings.Join(detail, "\n")}
 		otherServer, otherWay := !known[to], !ways[way]
 		if o, ok := counterpart(m, i).(map[string]any); ok {
-			from, _ := server(str(o, "endpoint"))
-			out.From = readable(from)
+			from, shown, _ := destination(o)
+			out.From = shown
 			oldWay := protection(profile(old, o))
 			otherServer, otherWay = from != to, way != "" && way != oldWay
 		}

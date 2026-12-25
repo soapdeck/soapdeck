@@ -1,6 +1,8 @@
 package wsdl
 
 import (
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"testing"
@@ -49,5 +51,38 @@ func TestSchemaCacheNoticesChangedFiles(t *testing.T) {
 	}
 	if See([]string{src}).Stale(time.Nanosecond) {
 		t.Error("local files have no age")
+	}
+}
+
+func TestSchemaStaysWhenItsServerIsAway(t *testing.T) {
+	b, err := os.ReadFile("../../testdata/shop2.wsdl")
+	if err != nil {
+		t.Fatal(err)
+	}
+	away := false
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if away {
+			w.WriteHeader(503)
+			return
+		}
+		_, _ = w.Write(b)
+	}))
+	defer srv.Close()
+	first, err := LoadSchema(srv.URL, nil, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	away = true
+	ForgetSchemaAfter(srv.URL, time.Nanosecond)
+	if again, err := LoadSchema(srv.URL, nil, false); err != nil || again != first {
+		t.Errorf("the schema is gone: %v", err)
+	}
+	if _, err := LoadSchema(srv.URL, nil, true); err == nil {
+		t.Error("a fresh one was asked for")
+	}
+	away = false
+	ForgetSchemaAfter(srv.URL, time.Nanosecond)
+	if again, err := LoadSchema(srv.URL, nil, false); err != nil || again == first {
+		t.Errorf("not read again: %v", err)
 	}
 }

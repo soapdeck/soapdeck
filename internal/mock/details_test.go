@@ -128,8 +128,10 @@ func TestMockServesItsWSDL(t *testing.T) {
 	}
 	pasted, _ := os.ReadFile("../../testdata/calc.wsdl")
 	for name, src := range map[string]string{"files": filepath.Join(dir, "main.wsdl"), "pasted": strings.ReplaceAll(string(pasted), "common.xsd", filepath.ToSlash(filepath.Join("..", "..", "testdata", "common.xsd"))), "WSDL 2.0": "../../testdata/shop2.wsdl"} {
-		loads := 0
-		url := start(t, Config{Path: "/orders", WSDL: func() (*wsdl.Published, error) { loads++; return wsdl.Publish(src, nil) }, Routes: []Route{{InputName: "Query", Responses: []Response{{Body: "<a/>"}}}}})
+		loads, pub := 0, &wsdl.Publisher{}
+		url := start(t, Config{Path: "/orders", WSDL: func() (*wsdl.Published, error) {
+			return pub.Get(src, func() (*http.Client, error) { loads++; return nil, nil })
+		}, Routes: []Route{{InputName: "Query", Responses: []Response{{Body: "<a/>"}}}}})
 		before, err := wsdl.Load(src, nil)
 		if err != nil {
 			t.Fatal(err)
@@ -177,5 +179,35 @@ func TestMockServesItsWSDL(t *testing.T) {
 	}
 	if r, text := ask(t, "GET", start(t, Config{}), "", "", ""); r.StatusCode != 200 || !strings.Contains(text, "POST SOAP requests") {
 		t.Errorf("%d %s", r.StatusCode, text)
+	}
+}
+
+func TestRequestThatIsNotXMLGetsAFault(t *testing.T) {
+	mg := NewManager()
+	defer mg.StopAll()
+	st, err := mg.Start(Config{ID: "m"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, body := range []string{"", "not xml", "<a>"} {
+		if r, text := ask(t, "POST", st.URL, "", "text/xml", body); r.StatusCode != 400 || !strings.Contains(text, "not well-formed XML") {
+			t.Errorf("%q: %d %s", body, r.StatusCode, text)
+		}
+	}
+	if n := len(mg.Log("m", false)); n != 3 {
+		t.Errorf("%d requests in the log", n)
+	}
+}
+
+// With one port there is nothing to choose, so a mock keeps working after the port got another name in the WSDL.
+func TestRenamedPortOfAWSDLWithOnePort(t *testing.T) {
+	d, err := wsdl.Load("../../testdata/calc.wsdl", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d.Services[0].Ports = d.Services[0].Ports[:1]
+	cfg, err := FromProject("p", []byte(`{"portKey":"CalcService/OldName"}`), d)
+	if err != nil || len(cfg.Routes) != 1 || cfg.Routes[0].OpKey != "CalcService/CalcSoap/Add" {
+		t.Errorf("%v %+v", err, cfg.Routes)
 	}
 }

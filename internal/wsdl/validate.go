@@ -19,6 +19,7 @@ type Schema struct {
 	l       *loader
 	seen    *Seen
 	checked time.Time // when seen was last compared with the disk
+	old     bool      // to be read again
 }
 
 var (
@@ -38,7 +39,8 @@ func LoadSchema(source string, client *http.Client, fresh bool) (*Schema, error)
 func LoadSchemaWith(source string, connect func() (*http.Client, error), fresh bool) (*Schema, error) {
 	schemaMu.Lock()
 	defer schemaMu.Unlock()
-	if s := schemaCache[source]; s != nil && !fresh {
+	old := schemaCache[source]
+	if s := old; s != nil && !fresh && !s.old {
 		if time.Since(s.checked) < schemaCheckEvery {
 			return s, nil
 		}
@@ -56,6 +58,10 @@ func LoadSchemaWith(source string, connect func() (*http.Client, error), fresh b
 	}
 	l := newLoader(client)
 	if err = l.load(source); err != nil {
+		if old != nil && !fresh && !old.seen.Stale(0) { // its server is away
+			old.old, old.checked = false, time.Now()
+			return old, nil
+		}
 		return nil, err
 	}
 	s := &Schema{l: l, seen: See(l.docs), checked: time.Now()}
@@ -70,12 +76,12 @@ func ForgetSchema(source string) {
 	delete(schemaCache, source)
 }
 
-// ForgetSchemaAfter does so when it was read from a server longer ago than maxAge.
+// ForgetSchemaAfter does so when it was read from a server longer ago than maxAge. If that fails, the old one is kept.
 func ForgetSchemaAfter(source string, maxAge time.Duration) {
 	schemaMu.Lock()
 	defer schemaMu.Unlock()
 	if s := schemaCache[source]; s != nil && s.seen.Stale(maxAge) {
-		delete(schemaCache, source)
+		s.old = true
 	}
 }
 

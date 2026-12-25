@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -76,5 +78,42 @@ func TestAgentSeesAChangedWSDL(t *testing.T) {
 		if text, isErr := c.call(call.tool, call.args); isErr || !strings.Contains(text, "NewServiceName") {
 			t.Errorf("%s still shows the old WSDL: %s", call.tool, text)
 		}
+	}
+}
+
+// A server that is away for a moment does not take the operations away that were already read.
+func TestWSDLStaysWhenItsServerIsAway(t *testing.T) {
+	b, err := os.ReadFile("../../testdata/shop2.wsdl")
+	if err != nil {
+		t.Fatal(err)
+	}
+	away := false
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if away {
+			w.WriteHeader(503)
+			return
+		}
+		_, _ = w.Write(b)
+	}))
+	defer srv.Close()
+	proj := t.TempDir()
+	if err := projfile.WriteDir(proj, projfile.Build(map[string]any{"id": "p", "name": "P", "source": srv.URL + "/s?wsdl", "requests": []any{}, "suites": []any{}}, nil)); err != nil {
+		t.Fatal(err)
+	}
+	s, err := New(Config{Projects: []string{proj}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	defer func(d time.Duration) { wsdlMaxAge = d }(wsdlMaxAge)
+	wsdlMaxAge = time.Nanosecond
+	c := &session{t: t, s: s}
+	want, isErr := c.call("list_operations", map[string]any{"project": "P"})
+	if isErr {
+		t.Fatal(want)
+	}
+	away = true
+	if got, _ := c.call("list_operations", map[string]any{"project": "P"}); got != want {
+		t.Errorf("got %s\nwant %s", got, want)
 	}
 }

@@ -55,6 +55,13 @@ func FromProject(id string, raw json.RawMessage, d *wsdl.Definitions) (Config, e
 			}
 		}
 	}
+	if port == nil && len(keys) == 1 { // renamed in the WSDL, and there is no other one to choose
+		for si := range d.Services {
+			for pi := range d.Services[si].Ports {
+				port, pm.PortKey = &d.Services[si].Ports[pi], keys[0]
+			}
+		}
+	}
 	if port == nil {
 		return Config{}, fmt.Errorf("port %q not found in the WSDL (has %s)", pm.PortKey, strings.Join(keys, ", "))
 	}

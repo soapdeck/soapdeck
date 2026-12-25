@@ -4,6 +4,7 @@ import (
 	"context"
 	"flag"
 	"fmt"
+	"net/http"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -81,7 +82,10 @@ func runMock(args []string) int {
 		fmt.Fprintln(stderr, "error:", err)
 		return 2
 	}
-	cfg.WSDL = func() (*wsdl.Published, error) { return wsdl.Publish(suite.Substitute(p.Source, vars), client) }
+	pub := &wsdl.Publisher{}
+	cfg.WSDL = func() (*wsdl.Published, error) {
+		return pub.Get(suite.Substitute(p.Source, vars), func() (*http.Client, error) { return client, nil })
+	}
 	if *bind != "" {
 		cfg.Bind = *bind
 	}

@@ -80,8 +80,10 @@ func doAuth(client *http.Client, req *http.Request, payload []byte, a Auth) (*ht
 		cn := make([]byte, 8)
 		_, _ = rand.Read(cn)
 		var first error
+		target := *req.URL
+		target.Opaque = ""         // the server sees the path, also behind a proxy
 		for _, o := range offers { // the server's favourite comes first, but it may not be one we know
-			h, err := digestAuthorization(parseAuthParams(o), a.Username, a.Password, req.Method, req.URL.RequestURI(), hex.EncodeToString(cn), 1)
+			h, err := digestAuthorization(parseAuthParams(o), a.Username, a.Password, req.Method, target.RequestURI(), hex.EncodeToString(cn), 1)
 			if err == nil {
 				return client.Do(again(h))
 			}

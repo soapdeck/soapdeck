@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/beevik/etree"
@@ -99,3 +100,29 @@ func (p *Published) Doc(n int, address string) (string, bool) {
 
 // Stale reports whether the documents have to be read again.
 func (p *Published) Stale() bool { return p.seen.Stale(time.Minute) }
+
+// Publisher publishes a WSDL that can change, and remembers it until it does. The zero value is ready to use.
+type Publisher struct {
+	mu     sync.Mutex
+	source string
+	pub    *Published
+}
+
+// Get returns the WSDL at source. client is only called when it has to be read.
+func (p *Publisher) Get(source string, client func() (*http.Client, error)) (*Published, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.pub != nil && p.source == source && !p.pub.Stale() {
+		return p.pub, nil
+	}
+	c, err := client()
+	if err != nil {
+		return nil, err
+	}
+	pub, err := Publish(source, c)
+	if err != nil {
+		return nil, err
+	}
+	p.source, p.pub = source, pub
+	return pub, nil
+}
