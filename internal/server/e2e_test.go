@@ -298,3 +298,24 @@ func TestE2ETwoWindows(t *testing.T) {
 	}
 	runUI(t, s, s.Handler(), "windows.js", &hitLog{}, nil)
 }
+
+// Formatting, resetting and typing in the message editor. See editor.js.
+func TestE2EEditor(t *testing.T) {
+	s, err := New(t.TempDir(), "e2e-token")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	var body strings.Builder
+	body.WriteString("<rows>\n")
+	for i := range 4200 {
+		fmt.Fprintf(&body, "  <row id=\"%d\">\n    <name>Row number %d</name><note>A longer note so that the line is wider than the window, which makes it scroll sideways too: %d %s</note>\n  </row>\n", i, i, i, strings.Repeat("-", i%60))
+	}
+	body.WriteString("</rows>")
+	ws, _ := json.Marshal(map[string]any{"projects": []any{map[string]any{"id": "p", "name": "P", "raw": true, "requests": []any{map[string]any{"id": "r", "name": "Large", "body": body.String(), "endpoint": "http://h/",
+		"soapVersion": "1.1", "headers": []any{}, "assertions": []any{}, "auth": map[string]any{"type": "none"}, "security": map[string]any{}}}}}})
+	if err := s.DB.SaveWorkspace(ws); err != nil {
+		t.Fatal(err)
+	}
+	runUI(t, s, s.Handler(), "editor.js", &hitLog{}, nil)
+}

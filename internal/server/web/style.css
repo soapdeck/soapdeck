@@ -242,6 +242,7 @@ pre.xml{margin:0;font:var(--fs-code,var(--fs-sm))/1.5 var(--mono);white-space:pr
 .xed pre{overflow:hidden;color:var(--fg);pointer-events:none;padding-bottom:60px;padding-right:60px}
 .body.flush .xed textarea{background:transparent;color:transparent;caret-color:var(--fg);overflow:auto;resize:none;z-index:1;box-shadow:none}
 .body.flush .xed textarea::selection{background:var(--sel)}
+.xed-win{position:absolute;left:0;top:0;width:max-content}
 .xed.plain pre{display:none}.body.flush .xed.plain textarea{color:var(--fg)}
 .body.cv-host{padding:0;display:flex;flex-direction:column}
 .cv-note{padding:var(--s2) var(--s3);border-bottom:1px solid var(--line);background:var(--bg2)}
