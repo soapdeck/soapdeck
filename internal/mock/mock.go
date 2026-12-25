@@ -143,6 +143,7 @@ func (mg *Manager) Start(cfg Config) (Status, error) {
 		if same {
 			cfg.Port = in.cfg.Port
 			in.cfg = cfg
+			in.status.URL = address(cfg)
 			st := in.status
 			in.mu.Unlock()
 			return st, nil
@@ -151,14 +152,12 @@ func (mg *Manager) Start(cfg Config) (Status, error) {
 		mg.Stop(cfg.ID)
 	}
 	in = &instance{cfg: cfg, seq: map[string]int{}}
-	ln, err := net.Listen("tcp", net.JoinHostPort(cfg.Bind, strconv.Itoa(cfg.Port)))
+	ln, err := net.Listen("tcp", net.JoinHostPort(strings.Trim(cfg.Bind, "[]"), strconv.Itoa(cfg.Port)))
 	if err != nil {
 		return Status{Error: err.Error()}, err
 	}
-	scheme := "http"
 	var tcfg *tls.Config
 	if cfg.TLS.Enabled {
-		scheme = "https"
 		var certPEM string
 		var selfSigned bool
 		tcfg, certPEM, selfSigned, err = buildTLS(cfg.TLS)
@@ -171,11 +170,7 @@ func (mg *Manager) Start(cfg Config) (Status, error) {
 	}
 	port := ln.Addr().(*net.TCPAddr).Port
 	in.cfg.Port = port
-	host := cfg.Bind
-	if host == "0.0.0.0" || host == "::" {
-		host = "localhost"
-	}
-	in.status.Running, in.status.URL = true, fmt.Sprintf("%s://%s:%d%s", scheme, host, port, cfg.Path)
+	in.status.Running, in.status.URL = true, address(in.cfg)
 	in.ln = ln
 	in.srv = &http.Server{Handler: in, ReadHeaderTimeout: 15 * time.Second}
 	go in.srv.Serve(ln)
@@ -183,6 +178,18 @@ func (mg *Manager) Start(cfg Config) (Status, error) {
 	mg.m[cfg.ID] = in
 	mg.mu.Unlock()
 	return in.status, nil
+}
+
+// address is where a client on this computer finds the mock.
+func address(c Config) string {
+	scheme, host := "http", c.Bind
+	if c.TLS.Enabled {
+		scheme = "https"
+	}
+	if host == "0.0.0.0" || host == "::" {
+		host = "localhost"
+	}
+	return scheme + "://" + net.JoinHostPort(strings.Trim(host, "[]"), strconv.Itoa(c.Port)) + c.Path
 }
 
 func tlsKey(t TLSOptions) string { return fmt.Sprintf("%+v", t) }

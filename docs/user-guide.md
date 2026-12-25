@@ -87,6 +87,8 @@ Change the assertion to `43` and send again. HTTP still says 200, but the XPath 
 
 **Workspaces** keep unrelated projects apart, for example one per customer. Click the grid button beside the workspace selector to create, rename or delete them, or to move a project between them. If a project seems to be missing, check which workspace is selected.
 
+Deleted a request, suite, case, step or environment by mistake? The message that confirms it has an **Undo** button for a few seconds.
+
 ## Environments and variables
 
 An environment is a named set of variables. Put `${name}` anywhere in a URL, body, header, credential or file path, and SoapDeck substitutes the value from the selected environment when it sends.

@@ -196,3 +196,5 @@ func TestHistorySettingsApplyToEveryone(t *testing.T) {
 		t.Errorf("the history is off: %v %d", on, n)
 	}
 }
+
+const emptyEnvelope = `<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/"><s:Header/><s:Body/></s:Envelope>`
