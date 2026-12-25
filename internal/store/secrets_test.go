@@ -49,6 +49,15 @@ func TestSecretsSurviveAnUnreadableKey(t *testing.T) {
 	if d.LostSecrets() != 7 {
 		t.Errorf("%d values counted as unreadable after saving, want 7", d.LostSecrets())
 	}
+	// the same for a save of only what changed: here a suite and one of two requests
+	if _, _, err := d.SaveChanges(patch(t, `{"workspace":{"profiles":[{"id":"f1","name":"mTLS","tls":{"clientKeyPassword":""}}],"envs":[{"id":"e1","name":"Prod","vars":{"password":"","host":""}}],
+		"projects":[{"id":"p1","name":"P","requests":[{"id":"r1","name":"R1 renamed","auth":{"type":"basic","username":"u","password":""},"headers":[{"k":"X-Env","v":"t"},{"k":"X-API-Key","v":""},{"k":"X-API-Key","v":""}]}],
+		"suites":[{"id":"s1","cases":[{"id":"c1","steps":[{"id":"t1","auth":{"password":""}}]}]}]}]},"projects":["p1"],"requests":{"p1":["r1","r2"]}}`), nil, ""); err != nil {
+		t.Fatal(err)
+	}
+	if d.LostSecrets() != 7 {
+		t.Errorf("%d values counted as unreadable after saving a part, want 7", d.LostSecrets())
+	}
 	d.Close()
 
 	if err := os.Rename(away, key); err != nil {
@@ -60,7 +69,7 @@ func TestSecretsSurviveAnUnreadableKey(t *testing.T) {
 	}
 	defer d.Close()
 	b, _ = d.Workspace()
-	for _, s := range []string{"pw-one", "key-one", "key-two", "pw-step", "pw-tls", "pw-env", "h.example", "R2 renamed"} {
+	for _, s := range []string{"pw-one", "key-one", "key-two", "pw-step", "pw-tls", "pw-env", "h.example", "R1 renamed", "R2 renamed"} {
 		if !strings.Contains(string(b), s) {
 			t.Errorf("%s is gone after a start without the key", s)
 		}

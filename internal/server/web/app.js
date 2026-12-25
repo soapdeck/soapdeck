@@ -73,16 +73,45 @@ function save() { if (!loaded) return; clearTimeout(saveTimer); saveTimer = setT
 // ---------- several windows ----------
 // Every stored workspace has a version. A save names the one it is based on and is refused if another window has saved
 // since; then both sides are merged and saved again. A window without unsaved changes takes over what others saved.
-let wsRevs = []; // the versions a save may replace: the one this page knows, and its own saves that got no answer yet
-let wsBase = {}; // the workspace of that version, to tell the changes made here from those made elsewhere
-const ifMatch = () => wsRevs.map(r => `"${r}"`).join(', ');
+let wsKnown = []; // the versions a save may replace, {rev, snap}: the one this page knows, and its own saves that got no answer yet
+let wsBase = { text: '{}' }; // the snapshot of that version, to tell the changes made here from those made elsewhere
+const ifMatch = () => wsKnown.map(k => `"${k.rev}"`).join(', ');
+// A snapshot holds a workspace as text, project by project and request by request, so a save can send only what changed.
+function snapshot(w, last) {
+  const keep = (now, old) => now === old ? old : now; // equal texts are kept once
+  const { projects, ...top } = w, ps = new Map();
+  for (const p of projects) {
+    const { requests, ...own } = p, was = last && last.ps && last.ps.get(p.id), rs = new Map();
+    for (const r of requests) { if (!r.id || rs.has(r.id)) return { text: JSON.stringify(w) }; rs.set(r.id, keep(JSON.stringify(r), was && was.rs.get(r.id))); }
+    if (!p.id || ps.has(p.id)) return { text: JSON.stringify(w) }; // ids that are not unique: only as a whole
+    ps.set(p.id, { own: keep(JSON.stringify(own), was && was.own), rs });
+  }
+  return { top: JSON.stringify(top), ps };
+}
+const withKey = (obj, key, text) => `${obj.slice(0, -1)}${obj === '{}' ? '' : ','}${JSON.stringify(key)}:${text}}`;
+const projectText = p => withKey(p.own, 'requests', `[${[...p.rs.values()].join()}]`);
+const snapText = s => s.text || withKey(s.top, 'projects', `[${[...s.ps.values()].map(projectText).join()}]`);
+// saveBody is what a save sends: the differences to every version that can be the stored one, or everything.
+function saveBody(snap) {
+  if (!snap.ps || !wsKnown.length || wsKnown.length > 5 || wsKnown.some(k => !k.snap.ps)) return { method: 'PUT', body: snapText(snap) };
+  const old = wsKnown.map(k => k.snap.ps), changed = [], same = [], requests = {};
+  for (const [id, p] of snap.ps) {
+    const was = old.map(ps => ps.get(id)), ids = [...p.rs.keys()], own = was.every(w => w && w.own === p.own);
+    const rs = [...p.rs].filter(([rid, text]) => !was.every(w => w && w.rs.get(rid) === text)).map(([, text]) => text);
+    if (own && !rs.length && was.every(w => [...w.rs.keys()].join() === ids.join())) continue;
+    if (own) same.push(id);
+    changed.push(withKey(own ? JSON.stringify({ id }) : p.own, 'requests', `[${rs.join()}]`)); requests[id] = ids;
+  }
+  const rest = JSON.stringify({ projects: [...snap.ps.keys()], requests, same });
+  return { method: 'PATCH', body: withKey(rest, 'workspace', withKey(snap.top, 'projects', `[${changed.join()}]`)) };
+}
 async function fetchWs() {
   let rev = ''; const w = await api('workspace', { onResponse: r => { rev = r.headers.get('X-SoapDeck-Rev') || ''; } });
   if (!Array.isArray(w.projects || [])) throw new Error('The answer from SoapDeck is not a workspace.');
   w.projects = (w.projects || []).map(p => ({ requests: [], ...p })); w.settings = { ...DEF_SETTINGS, ...(w.settings || {}) }; w.profiles = w.profiles || [];
   if (!w.envs || !w.envs.length) w.envs = [{ id: 'default', name: 'Default', vars: {} }];
   if (!w.workspaces || !w.workspaces.length) w.workspaces = [{ id: 'default', name: 'Default' }];
-  wsRevs = [rev]; wsBase = JSON.parse(JSON.stringify(w));
+  wsBase = snapshot(w); wsKnown = [{ rev, snap: wsBase }];
   return w;
 }
 function pickActive() { // a workspace and an environment that exist
@@ -96,11 +125,11 @@ function storeWs() { // one save at a time, each with the newest state
   const run = storing.then(async () => {
     try {
       for (let i = 0; ; i++) {
-        const body = JSON.stringify(ws), rev = uid() + uid(), from = ifMatch();
-        wsRevs.push(rev); // until the answer is here, either version can be the stored one
+        const snap = snapshot(ws, wsBase), save = saveBody(snap), rev = uid() + uid(), from = ifMatch();
+        wsKnown.push({ rev, snap }); // until the answer is here, either version can be the stored one
         try {
-          await api('workspace', { method: 'PUT', body, headers: { 'If-Match': from, 'X-SoapDeck-Rev': rev } });
-          wsRevs = [rev]; wsBase = JSON.parse(body); return;
+          await api('workspace', { ...save, headers: { 'If-Match': from, 'X-SoapDeck-Rev': rev } });
+          wsKnown = [{ rev, snap }]; wsBase = snap; return;
         } catch (e) {
           if (e.status !== 409 || i > 4) throw e;
           await mergeWs();
@@ -112,12 +141,12 @@ function storeWs() { // one save at a time, each with the newest state
   return run;
 }
 function followWs(rev) { // rev is the stored version, if the server knows
-  const known = () => rev === null || wsRevs.includes(rev);
+  const known = () => rev === null || wsKnown.some(k => k.rev === rev);
   if (!loaded || known() || saveTimer || storesWaiting) return; // a save finds out by itself
   storing = storing.then(() => known() ? undefined : mergeWs()).catch(() => { }); // the next heartbeat tries again
 }
 async function mergeWs() {
-  const base = wsBase, theirs = await fetchWs(), kept = [], copies = [];
+  const base = JSON.parse(snapText(wsBase)), theirs = await fetchWs(), kept = [], copies = [];
   const shown = () => { const id = (activeReq || '').replace(/^\w+:/, ''), f = findReq(id) || findSuite(id); return JSON.stringify(f ? [f.r || f.su, f.p.name, f.p.profileId] : ws.projects.find(p => p.id === id)); };
   const before = shown(), known = new Set(ws.projects.map(p => p.id + ' ' + p.source));
   merge3(base, ws, theirs, [], kept, copies);
@@ -1444,10 +1473,20 @@ function openSuite(id) { const t = 'suite:' + id; if (!openTabs.includes(t)) ope
 function deleteSuite(p, su) { closeTab('suite:' + su.id, true); p.suites = p.suites.filter(x => x !== su); save(); renderTree(); renderTabs(); renderEditor(); }
 
 function flushPending() { // best effort: keepalive requests survive page unload (limited to ~64 KB)
-  if (!saveTimer) return;
+  if (!unsaved()) return;
   clearTimeout(saveTimer); saveTimer = 0;
-  const body = JSON.stringify(ws);
-  if (body.length < 60000) fetch('/api/workspace', { method: 'PUT', keepalive: true, headers: { 'X-SoapDeck-Token': TOKEN, 'Content-Type': 'application/json', 'If-Match': ifMatch() }, body });
+  const snap = snapshot(ws, wsBase), save = saveBody(snap), rev = uid() + uid(), from = ifMatch();
+  if (tooLong(save.body)) return; // see keepOpen
+  wsKnown.push({ rev, snap });
+  fetch('/api/workspace', { ...save, keepalive: true, headers: { 'X-SoapDeck-Token': TOKEN, 'Content-Type': 'application/json', 'If-Match': from, 'X-SoapDeck-Rev': rev } }).catch(() => { });
+}
+const unsaved = () => loaded && (saveTimer || storesWaiting);
+const tooLong = body => new Blob([body]).size > 60000;
+// keepOpen asks the user to stay while a change is saved that is too long to send from a page that closes.
+function keepOpen(e) {
+  if (!unsaved() || !tooLong(saveBody(snapshot(ws, wsBase)).body)) return;
+  flushSave().catch(() => { });
+  e.preventDefault(); e.returnValue = '';
 }
 function flushSave() { if (!loaded) return Promise.reject(new Error('The workspace is not loaded.')); clearTimeout(saveTimer); saveTimer = 0; return storeWs(); }
 
@@ -2680,5 +2719,5 @@ const opened = boot();
   opened.then(hello); setInterval(hello, 15000);
   addEventListener('focus', hello); document.addEventListener('visibilitychange', () => { if (!document.hidden) hello(); });
   const bye = () => TOKEN && navigator.sendBeacon('/api/bye?id=' + page + '&token=' + encodeURIComponent(TOKEN));
-  addEventListener('pagehide', e => { flushPending(); bye(); });
+  addEventListener('beforeunload', keepOpen); addEventListener('pagehide', e => { flushPending(); bye(); });
 }

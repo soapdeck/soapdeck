@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -88,9 +89,9 @@ func (s *Server) linkHash(id string) string { v, _ := s.DB.Meta(linkKey + id); r
 // setLinkHash records the fingerprint of a folder as SoapDeck wrote or read it.
 func (s *Server) setLinkHash(id, hash string) { _ = s.DB.SetMeta(linkKey+id, hash) }
 
-// syncLinked writes every project that has a folder. A folder changed outside SoapDeck since it was last
+// syncLinked writes every project that has a folder, or those in only. A folder changed outside SoapDeck since it was last
 // written or read is left alone, so a git pull is never overwritten; the UI offers to reload it.
-func (s *Server) syncLinked(wsJSON []byte) {
+func (s *Server) syncLinked(wsJSON []byte, only []string) {
 	var w struct {
 		Projects []map[string]any `json:"projects"`
 		Profiles []map[string]any `json:"profiles"`
@@ -100,7 +101,7 @@ func (s *Server) syncLinked(wsJSON []byte) {
 	}
 	for _, p := range w.Projects {
 		dir, id := str(p, "file"), str(p, "id")
-		if dir == "" || id == "" {
+		if dir == "" || id == "" || only != nil && !slices.Contains(only, id) {
 			continue
 		}
 		m, _ := s.manifestFor(p, w.Profiles)

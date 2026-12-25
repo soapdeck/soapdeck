@@ -315,11 +315,40 @@ func (d *DB) SaveWorkspaceFrom(b []byte, from []string, rev string) error {
 	return nil
 }
 
-// writeWorkspace stores a workspace whose secrets are sealed. See SaveWorkspaceFrom for from and rev.
-func (d *DB) writeWorkspace(b []byte, from []string, rev string) error {
+// beginSave starts a transaction that stores version rev in place of one of those in from (nil: any).
+func (d *DB) beginSave(from []string, rev string) (_ *sql.Tx, err error) {
 	if rev == "" {
 		rev = rand.Text()
 	}
+	tx, err := d.db.Begin()
+	if err != nil {
+		return nil, err
+	}
+	defer func() {
+		if err != nil {
+			_ = tx.Rollback()
+		}
+	}()
+	// a write first, which locks the database, so that no other save gets between the check and the rest
+	var was string
+	if _, err = tx.Exec(`INSERT INTO meta(k,v) VALUES(?,'') ON CONFLICT(k) DO NOTHING`, "x:"+revKey); err != nil {
+		return nil, err
+	}
+	if err = tx.QueryRow(`SELECT v FROM meta WHERE k=?`, "x:"+revKey).Scan(&was); err != nil {
+		return nil, err
+	}
+	if from != nil && !slices.Contains(from, was) {
+		return nil, ErrOutdated
+	}
+	_, err = tx.Exec(`UPDATE meta SET v=? WHERE k=?`, rev, "x:"+revKey)
+	return tx, err
+}
+
+const putRequest = `INSERT INTO requests(project_id,id,pos,name,body,hash,updated) VALUES(?,?,?,?,?,?,?)
+ON CONFLICT(project_id,id) DO UPDATE SET pos=excluded.pos,name=excluded.name,body=excluded.body,hash=excluded.hash,updated=excluded.updated`
+
+// writeWorkspace stores a workspace whose secrets are sealed. See SaveWorkspaceFrom for from and rev.
+func (d *DB) writeWorkspace(b []byte, from []string, rev string) error {
 	var top raw
 	if err := json.Unmarshal(b, &top); err != nil {
 		return err
@@ -361,25 +390,11 @@ func (d *DB) writeWorkspace(b []byte, from []string, rev string) error {
 		return err
 	}
 
-	tx, err := d.db.Begin()
+	tx, err := d.beginSave(from, rev)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
-	// a write first, which locks the database, so that no other save gets between the check and the rest
-	var was string
-	if _, err := tx.Exec(`INSERT INTO meta(k,v) VALUES(?,'') ON CONFLICT(k) DO NOTHING`, "x:"+revKey); err != nil {
-		return err
-	}
-	if err := tx.QueryRow(`SELECT v FROM meta WHERE k=?`, "x:"+revKey).Scan(&was); err != nil {
-		return err
-	}
-	if from != nil && !slices.Contains(from, was) {
-		return ErrOutdated
-	}
-	if _, err := tx.Exec(`UPDATE meta SET v=? WHERE k=?`, rev, "x:"+revKey); err != nil {
-		return err
-	}
 	if _, err := tx.Exec(`INSERT INTO meta(k,v) VALUES('workspace',?) ON CONFLICT(k) DO UPDATE SET v=excluded.v`, string(meta)); err != nil {
 		return err
 	}
@@ -409,9 +424,7 @@ func (d *DB) writeWorkspace(b []byte, from []string, rev string) error {
 			}
 			continue
 		}
-		if _, err := tx.Exec(`INSERT INTO requests(project_id,id,pos,name,body,hash,updated) VALUES(?,?,?,?,?,?,?)
-ON CONFLICT(project_id,id) DO UPDATE SET pos=excluded.pos,name=excluded.name,body=excluded.body,hash=excluded.hash,updated=excluded.updated`,
-			r.project, r.id, r.pos, r.name, string(r.body), h, now); err != nil {
+		if _, err := tx.Exec(putRequest, r.project, r.id, r.pos, r.name, string(r.body), h, now); err != nil {
 			return err
 		}
 	}
