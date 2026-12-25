@@ -67,6 +67,9 @@ func sendReliable(ctx context.Context, r Request) (*Response, error) {
 		}
 		return result, nil
 	}
+	if _, err := InjectHeader(r.Body, " "); err != nil { // before the server opens a sequence for it
+		return nil, err
+	}
 	created, err := control("CreateSequence", `<r:AcksTo><a:Address>`+nsWSA+`/anonymous</a:Address></r:AcksTo>`)
 	if err != nil {
 		return nil, fmt.Errorf("WS-RM CreateSequence: %w", err)
@@ -77,7 +80,10 @@ func sendReliable(ctx context.Context, r Request) (*Response, error) {
 	}
 	identifier := "<r:Identifier>" + xe(id) + "</r:Identifier>"
 	application := r
-	application.Body = InjectHeader(r.Body, `<r:Sequence xmlns:r="`+rmNS+`" xmlns:env="`+env+`" env:mustUnderstand="1">`+identifier+`<r:MessageNumber>1</r:MessageNumber></r:Sequence><r:AckRequested xmlns:r="`+rmNS+`">`+identifier+`</r:AckRequested>`)
+	application.Body, err = InjectHeader(r.Body, `<r:Sequence xmlns:r="`+rmNS+`" xmlns:env="`+env+`" env:mustUnderstand="1">`+identifier+`<r:MessageNumber>1</r:MessageNumber></r:Sequence><r:AckRequested xmlns:r="`+rmNS+`">`+identifier+`</r:AckRequested>`)
+	if err != nil {
+		return nil, err
+	}
 	response, sendErr := Send(ctx, application)
 	terminated, termErr := control("TerminateSequence", identifier+"<r:LastMsgNumber>1</r:LastMsgNumber>")
 	if sendErr != nil {

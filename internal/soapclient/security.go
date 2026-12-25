@@ -6,7 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/xml"
 	"fmt"
-	"regexp"
+	"io"
 	"strings"
 	"time"
 )
@@ -98,28 +98,77 @@ func xe(s string) string {
 	return b.String()
 }
 
-var (
-	reEnvelope   = regexp.MustCompile(`<(\w+:)?Envelope\b[^>]*>`)
-	reHeaderOpen = regexp.MustCompile(`<((\w+):)?Header\b[^>]*?(/?)>`)
-	reBodyOpen   = regexp.MustCompile(`<((\w+):)?Body\b`)
-)
-
-func envPrefix(env string) string {
-	m := reEnvelope.FindStringSubmatch(env)
-	if m == nil {
-		return "soapenv:"
-	}
-	return m[1]
+// envelope says where the parts of a SOAP envelope are in its text.
+type envelope struct {
+	prefix         string // of the Envelope element, with the colon
+	ns             string // its namespace, if the element declares it
+	header, body   int    // where the start tags begin, or -1
+	headerEnd      int    // where the start tag of the Header ends
+	headerPrefix   string
+	headerIsClosed bool // <Header/>
 }
 
-// BuildHeaders returns header-block XML for the given security settings.
-func (s Security) BuildHeaders(envPfx string, now time.Time, action, to string) (string, error) {
+// findEnvelope reads a message up to the start of its Body. What comes after that does not matter, because people also
+// test services with broken messages.
+func findEnvelope(msg string) (envelope, bool) {
+	e := envelope{header: -1, body: -1}
+	d := xml.NewDecoder(strings.NewReader(msg))
+	d.Strict = false
+	d.CharsetReader = func(_ string, in io.Reader) (io.Reader, error) { return in, nil }
+	colon := func(prefix string) string {
+		if prefix == "" {
+			return ""
+		}
+		return prefix + ":"
+	}
+	for depth := 0; ; {
+		at := int(d.InputOffset())
+		tok, err := d.RawToken()
+		if err != nil {
+			return e, false
+		}
+		switch t := tok.(type) {
+		case xml.StartElement:
+			depth++
+			switch {
+			case depth == 1 && t.Name.Local != "Envelope":
+				return e, false
+			case depth == 1:
+				e.prefix = colon(t.Name.Space)
+				for _, a := range t.Attr {
+					if (t.Name.Space == "" && a.Name.Space == "" && a.Name.Local == "xmlns") || (t.Name.Space != "" && a.Name.Space == "xmlns" && a.Name.Local == t.Name.Space) {
+						e.ns = a.Value
+					}
+				}
+			case depth == 2 && t.Name.Local == "Header" && e.header < 0:
+				e.header, e.headerEnd, e.headerPrefix = at, int(d.InputOffset()), colon(t.Name.Space)
+				e.headerIsClosed = strings.HasSuffix(msg[:e.headerEnd], "/>")
+			case depth == 2 && t.Name.Local == "Body":
+				e.body = at
+				return e, true
+			}
+		case xml.EndElement:
+			depth--
+		}
+	}
+}
+
+// mustUnderstand returns the attribute for a header block.
+func (e envelope) mustUnderstand() string {
+	if e.prefix == "" && e.ns != "" { // an attribute without a prefix has no namespace, and servers ignore it
+		return ` xmlns:env="` + xe(e.ns) + `" env:mustUnderstand="1"`
+	}
+	return " " + e.prefix + `mustUnderstand="1"`
+}
+
+// buildHeaders returns header-block XML for the given security settings. must is the mustUnderstand attribute.
+func (s Security) buildHeaders(must string, now time.Time, action, to string) (string, error) {
 	var sb strings.Builder
 	withTS := s.Timestamp || (s.Sign && s.SignTimestamp)
 	if s.UsernameToken || withTS || s.Sign || s.Encrypt {
 		mu := ""
 		if s.MustUnderstand {
-			mu = " " + envPfx + `mustUnderstand="1"`
+			mu = must
 		}
 		sb.WriteString(`<wsse:Security xmlns:wsse="` + nsWSSE + `" xmlns:wsu="` + nsWSU + `"` + mu + ">")
 		created := now.UTC().Format("2006-01-02T15:04:05.000Z")
@@ -178,7 +227,7 @@ func (s Security) BuildHeaders(envPfx string, now time.Time, action, to string) 
 		ns, anon := s.wsaNS()
 		mu := ""
 		if s.WSAMustUnderstand {
-			mu = " " + envPfx + `mustUnderstand="1"` // envPfx includes the colon, as for the Security header
+			mu = must
 		}
 		w := `<wsa:%s xmlns:wsa="` + ns + `"` + mu + `>%s</wsa:%s>`
 		epr := func(tag, addr string) {
@@ -212,28 +261,18 @@ func (s Security) BuildHeaders(envPfx string, now time.Time, action, to string) 
 }
 
 // InjectHeader inserts header-block XML into a SOAP envelope's Header (creating it if absent).
-func InjectHeader(env, blocks string) string {
+func InjectHeader(env, blocks string) (string, error) {
 	if blocks == "" {
-		return env
+		return env, nil
 	}
-	if loc := reHeaderOpen.FindStringSubmatchIndex(env); loc != nil {
-		full := env[loc[0]:loc[1]]
-		pfx := ""
-		if loc[4] >= 0 {
-			pfx = env[loc[4]:loc[5]] + ":"
-		}
-		if strings.HasSuffix(full, "/>") { // <Header/>
-			open := strings.TrimSuffix(full, "/>") + ">"
-			return env[:loc[0]] + open + blocks + "</" + pfx + "Header>" + env[loc[1]:]
-		}
-		return env[:loc[1]] + blocks + env[loc[1]:]
+	e, ok := findEnvelope(env)
+	switch {
+	case !ok:
+		return "", fmt.Errorf("the message is not a SOAP envelope with a Body, so the WS-Security, WS-Addressing or WS-ReliableMessaging headers cannot be added to it")
+	case e.header < 0:
+		return env[:e.body] + "<" + e.prefix + "Header>" + blocks + "</" + e.prefix + "Header>" + env[e.body:], nil
+	case e.headerIsClosed:
+		return env[:e.headerEnd-2] + ">" + blocks + "</" + e.headerPrefix + "Header>" + env[e.headerEnd:], nil
 	}
-	if loc := reBodyOpen.FindStringSubmatchIndex(env); loc != nil {
-		pfx := ""
-		if loc[4] >= 0 {
-			pfx = env[loc[4]:loc[5]] + ":"
-		}
-		return env[:loc[0]] + "<" + pfx + "Header>" + blocks + "</" + pfx + "Header>" + env[loc[0]:]
-	}
-	return env
+	return env[:e.headerEnd] + blocks + env[e.headerEnd:], nil
 }
