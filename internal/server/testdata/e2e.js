@@ -276,14 +276,20 @@
       suites: [{ id: 'clis', name: evil, cases: [] }, { id: 'clin', name: 'Nightly run 2', cases: [] }] };
     ws.projects.push(p);
     try {
-      openSuite('clis'); click(await until(() => q('#scli'), 'the CLI button of the suite'));
-      openLoad(p.requests[0]); click(await until(() => q('#lcli'), 'the CLI button of the load test'));
-      openSuite('clin'); click(await until(() => q('#scli'), 'the CLI button of the second suite'));
-      await until(() => copied.length === 3, 'three commands');
       const quoted = `'it'\\''s $(touch PWNED)\`touch PWNED\`"; touch PWNED; "'`;
-      assert(copied[0].startsWith(`soapdeck test -project ${quoted} -suite ${quoted} `), 'suite: ' + copied[0]);
-      assert(copied[1].startsWith(`soapdeck load -project ${quoted} -request ${quoted} `) && copied[1].includes(' -users 1 ') && !copied[1].includes('-users 1;') && copied[1].includes(' -rate 0.5 '), 'load test: ' + copied[1]);
-      assert(copied[2].includes(' -suite "Nightly run 2" '), 'a plain name: ' + copied[2]);
+      for (const [platform, project, suite, request] of [['Linux x86_64', quoted, quoted, quoted], ['Win32', 'cli', 'clis', 'clir']]) {
+        Object.defineProperty(navigator, 'platform', { value: platform, configurable: true });
+        copied.length = 0;
+        openSuite('clis'); click(await until(() => q('#scli'), 'the CLI button of the suite'));
+        await until(() => copied.length === 1, 'the command of the suite');
+        openLoad(p.requests[0]); click(await until(() => q('#lcli'), 'the CLI button of the load test'));
+        await until(() => copied.length === 2, 'the command of the load test');
+        openSuite('clin'); click(await until(() => q('#scli'), 'the CLI button of the second suite'));
+        await until(() => copied.length === 3, 'the command of the second suite');
+        assert(copied[0].startsWith(`soapdeck test -project ${project} -suite ${suite} `), `suite, ${platform}: ` + copied[0]);
+        assert(copied[1].startsWith(`soapdeck load -project ${project} -request ${request} `) && copied[1].includes(' -users 1 ') && !copied[1].includes('-users 1;') && copied[1].includes(' -rate 0.5 '), `load test, ${platform}: ` + copied[1]);
+        assert(copied[2].includes(' -suite "Nightly run 2" '), `a plain name, ${platform}: ` + copied[2]);
+      }
       // cmd and PowerShell share no quoting that covers every name: use the id, or copy nothing
       const win = (name, id) => cliArg({ name, id }, name, true);
       assert(win('Smoke & more', 'x') === '"Smoke & more"', 'Windows: ' + win('Smoke & more', 'x'));
@@ -292,7 +298,7 @@
         let err; try { win(bad, '$(calc)'); } catch (e) { err = e; }
         assert(err, 'Windows: a command was made from ' + bad);
       }
-    } finally { navigator.clipboard.writeText = real; ws.projects.splice(ws.projects.indexOf(p), 1); for (let i = openTabs.length; i--;) if (/cli[srn]$/.test(openTabs[i])) openTabs.splice(i, 1); activeReq = null; renderTree(); renderTabs(); renderEditor(); }
+    } finally { delete navigator.platform; navigator.clipboard.writeText = real; ws.projects.splice(ws.projects.indexOf(p), 1); for (let i = openTabs.length; i--;) if (/cli[srn]$/.test(openTabs[i])) openTabs.splice(i, 1); activeReq = null; renderTree(); renderTabs(); renderEditor(); }
   });
 
   step('a reload that sends requests to another server asks first', async () => {
