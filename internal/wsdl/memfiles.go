@@ -3,7 +3,9 @@ package wsdl
 import (
 	"fmt"
 	"path"
+	"path/filepath"
 	"strings"
+	"sync"
 )
 
 // memFiles holds documents by name, for loading without a disk or network (the web WSDL viewer).
@@ -67,4 +69,46 @@ func (m memFiles) get(loc string) ([]byte, error) {
 	default:
 		return nil, fmt.Errorf("%d added files are named %s; can't tell which one is meant", n, base)
 	}
+}
+
+// bundles holds the documents of single-file projects, by the file's path.
+var (
+	bundlesMu sync.Mutex
+	bundles   = map[string]map[string]string{}
+)
+
+const inBundle = "!/"
+
+// AddBundle makes the WSDL files that a project file carries readable. It returns the prefix that turns the name of one
+// (wsdl/service.wsdl) into a source for Load. Adding the same file again replaces them.
+func AddBundle(file string, files map[string]string) (prefix string) {
+	file = path.Clean(filepath.ToSlash(file))
+	docs := map[string]string{}
+	for name, text := range files {
+		docs[path.Clean(filepath.ToSlash(name))] = text
+	}
+	bundlesMu.Lock()
+	defer bundlesMu.Unlock()
+	bundles[file] = docs
+	return file + inBundle
+}
+
+// bundled reads a document of a bundle; ok is false when loc is not in one.
+func bundled(loc string) (data []byte, ok bool, err error) {
+	loc = path.Clean(filepath.ToSlash(loc))
+	i := strings.LastIndex(loc, inBundle)
+	if i < 0 {
+		return nil, false, nil
+	}
+	bundlesMu.Lock()
+	defer bundlesMu.Unlock()
+	docs, ok := bundles[loc[:i]]
+	if !ok {
+		return nil, false, nil
+	}
+	text, found := docs[loc[i+len(inBundle):]]
+	if !found {
+		return nil, true, fmt.Errorf("the project file does not contain it")
+	}
+	return []byte(text), true, nil
 }

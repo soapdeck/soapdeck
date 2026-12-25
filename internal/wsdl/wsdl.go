@@ -247,6 +247,9 @@ func (l *loader) fetch(loc string) ([]byte, error) {
 		}
 		return io.ReadAll(io.LimitReader(resp.Body, 64<<20))
 	}
+	if data, ok, err := bundled(loc); ok {
+		return data, err
+	}
 	return localfile.Read(loc)
 }
 

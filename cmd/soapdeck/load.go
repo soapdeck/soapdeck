@@ -9,6 +9,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"strings"
+	"syscall"
 
 	"github.com/soapdeck/soapdeck/internal/loadtest"
 	"github.com/soapdeck/soapdeck/internal/projfile"
@@ -38,7 +39,7 @@ func runLoad(args []string) int {
 	var vars multiFlag
 	fs.Var(&vars, "var", "variable override name=value (repeatable)")
 	if err := parseArgs(fs, args); err != nil {
-		fmt.Fprintln(os.Stderr, "error:", err)
+		fmt.Fprintln(stderr, "error:", err)
 		return 2
 	}
 
@@ -52,16 +53,16 @@ func runLoad(args []string) int {
 	}
 	ws, err := loadWorkspace(path)
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "error:", err)
+		fmt.Fprintln(stderr, "error:", err)
 		return 2
 	}
 	p := pickProject(ws, *project)
 	if p == nil {
-		fmt.Fprintln(os.Stderr, "error: project not found; available:", names(ws))
+		fmt.Fprintln(stderr, "error: project not found; available:", names(ws))
 		return 2
 	}
 	if err := checkEnv(ws, *envName); err != nil {
-		fmt.Fprintln(os.Stderr, "error:", err)
+		fmt.Fprintln(stderr, "error:", err)
 		return 2
 	}
 	if *request == "" && cfg.CaseID == "" && cfg.SuiteID == "" {
@@ -69,55 +70,55 @@ func runLoad(args []string) int {
 		for _, r := range p.Requests {
 			n = append(n, r.Name)
 		}
-		fmt.Fprintf(os.Stderr, "error: choose a request with -request; available in %q: %s\n", p.Name, strings.Join(n, ", "))
+		fmt.Fprintf(stderr, "error: choose a request with -request; available in %q: %s\n", p.Name, strings.Join(n, ", "))
 		return 2
 	}
 	vmap := map[string]string{}
 	for _, v := range vars {
 		k, val, ok := strings.Cut(v, "=")
 		if !ok {
-			fmt.Fprintln(os.Stderr, "error: -var needs name=value:", v)
+			fmt.Fprintln(stderr, "error: -var needs name=value:", v)
 			return 2
 		}
 		vmap[k] = val
 	}
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
 	label := *request
 	if cfg.CaseID != "" {
 		label = cfg.SuiteID + " / " + cfg.CaseID + " (one sample per case run)"
 	}
-	fmt.Printf("Load test of %q (%d users)\n", label, cfg.Users)
+	fmt.Fprintf(stdout, "Load test of %q (%d users)\n", label, cfg.Users)
 	res, err := loadtest.Run(ctx, ws, p.ID, *request, vmap, *envName, cfg, func(ev loadtest.Event) {
 		if ev.Type == "tick" {
 			t := ev.Tick
-			fmt.Printf("  %4ds  users %-4d %5d req/s  avg %7.1f ms  p95 %7.1f ms  errors %d\n", t.Sec, t.Users, t.Requests, t.AvgMs, t.P95Ms, t.Errors)
+			fmt.Fprintf(stdout, "  %4ds  users %-4d %5d req/s  avg %7.1f ms  p95 %7.1f ms  errors %d\n", t.Sec, t.Users, t.Requests, t.AvgMs, t.P95Ms, t.Errors)
 		}
 	})
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "error:", err)
+		fmt.Fprintln(stderr, "error:", err)
 		return 2
 	}
-	fmt.Printf("\n%d requests in %.1fs = %.1f req/s, %d errors (%.2f%%)\n", res.Requests, res.ElapsedSec, res.Throughput, res.Errors, res.ErrorPct)
-	fmt.Printf("latency ms: min %.1f  avg %.1f  p50 %.1f  p90 %.1f  p95 %.1f  p99 %.1f  max %.1f\n", res.MinMs, res.AvgMs, res.P50Ms, res.P90Ms, res.P95Ms, res.P99Ms, res.MaxMs)
+	fmt.Fprintf(stdout, "\n%d requests in %.1fs = %.1f req/s, %d errors (%.2f%%)\n", res.Requests, res.ElapsedSec, res.Throughput, res.Errors, res.ErrorPct)
+	fmt.Fprintf(stdout, "latency ms: min %.1f  avg %.1f  p50 %.1f  p90 %.1f  p95 %.1f  p99 %.1f  max %.1f\n", res.MinMs, res.AvgMs, res.P50Ms, res.P90Ms, res.P95Ms, res.P99Ms, res.MaxMs)
 	for _, k := range res.ErrorKinds {
-		fmt.Printf("  %6d × %s\n", k.Count, k.Message)
+		fmt.Fprintf(stdout, "  %6d × %s\n", k.Count, k.Message)
 	}
 	if *jsonOut != "" {
 		b, _ := json.MarshalIndent(res, "", "  ")
 		if err := os.WriteFile(*jsonOut, b, 0o644); err != nil {
-			fmt.Fprintln(os.Stderr, "error:", err)
+			fmt.Fprintln(stderr, "error:", err)
 			return 2
 		}
 	}
 	bad := false
 	if *maxErr >= 0 && res.ErrorPct > *maxErr {
-		fmt.Printf("FAILED: error rate %.2f%% exceeds %.2f%%\n", res.ErrorPct, *maxErr)
+		fmt.Fprintf(stdout, "FAILED: error rate %.2f%% exceeds %.2f%%\n", res.ErrorPct, *maxErr)
 		bad = true
 	}
 	if *maxP95 >= 0 && res.P95Ms > *maxP95 {
-		fmt.Printf("FAILED: p95 %.1f ms exceeds %.1f ms\n", res.P95Ms, *maxP95)
+		fmt.Fprintf(stdout, "FAILED: p95 %.1f ms exceeds %.1f ms\n", res.P95Ms, *maxP95)
 		bad = true
 	}
 	if bad || res.Requests == 0 {
