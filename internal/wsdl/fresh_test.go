@@ -46,10 +46,13 @@ func TestSchemaCacheNoticesChangedFiles(t *testing.T) {
 		t.Errorf("the changed schema was not read: %v", err)
 	}
 	seen := See([]string{src, "http://x.test/a.xsd"})
-	if seen.Stale(time.Hour) || !seen.Stale(time.Nanosecond) || seen.Stale(0) {
+	seen.at = seen.at.Add(-time.Minute) // the clock on Windows can stand still between two readings
+	if seen.Stale(time.Hour) || !seen.Stale(time.Second) || seen.Stale(0) {
 		t.Error("the age of remote documents")
 	}
-	if See([]string{src}).Stale(time.Nanosecond) {
+	local := See([]string{src})
+	local.at = local.at.Add(-time.Minute)
+	if local.Stale(time.Second) {
 		t.Error("local files have no age")
 	}
 }
@@ -72,6 +75,7 @@ func TestSchemaStaysWhenItsServerIsAway(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	time.Sleep(20 * time.Millisecond) // so it has an age on Windows, where the clock moves in steps
 	away = true
 	ForgetSchemaAfter(srv.URL, time.Nanosecond)
 	if again, err := LoadSchema(srv.URL, nil, false); err != nil || again != first {
