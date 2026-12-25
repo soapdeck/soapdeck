@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/soapdeck/soapdeck/internal/jsonx"
 	"github.com/soapdeck/soapdeck/internal/projfile"
@@ -26,8 +27,18 @@ const linkKey = "link:" // meta key prefix: folder hash after SoapDeck last wrot
 
 type linkState struct {
 	mu   sync.Mutex
-	docs map[string][]string // local WSDL source -> documents it reads (cached: loading costs)
-	errs map[string]string   // project id -> last sync error
+	docs map[string]localDocs // local WSDL source -> documents it reads (cached: loading costs)
+	errs map[string]string    // project id -> last sync error
+}
+
+type localDocs struct {
+	docs  []string
+	seen  *wsdl.Seen
+	until time.Time // when to look again for a document that was missing; zero: none was
+}
+
+func (l localDocs) current() bool {
+	return l.seen != nil && !l.seen.Stale(0) && (l.until.IsZero() || time.Now().Before(l.until))
 }
 
 func str(m map[string]any, k string) string { s, _ := m[k].(string); return s }
@@ -41,23 +52,35 @@ func (s *Server) manifestFor(project map[string]any, profiles []map[string]any) 
 	m := projfile.Build(project, profiles)
 	left := m.LeftIn()
 	src := str(m.Project, "source")
+	if strings.HasPrefix(src, "file:///") {
+		src = wsdl.LocalPath(src)
+		m.Project["source"] = src
+	}
 	if src == "" || strings.HasPrefix(src, "<") || strings.Contains(src, "://") || strings.Contains(src, "${") {
 		return m, left
 	}
 	s.links.mu.Lock()
-	docs, ok := s.links.docs[src]
+	known := s.links.docs[src]
 	s.links.mu.Unlock()
-	if !ok {
+	if !known.current() {
 		d, err := wsdl.Load(src, nil)
 		if err != nil { // copy only what is a WSDL: the path may come from an imported project and name any file
+			dir := str(project, "file") // a source inside the project's folder stays as it is there
+			if rel, relErr := filepath.Rel(dir, src); dir != "" && relErr == nil && filepath.IsLocal(rel) {
+				m.Project["source"] = filepath.ToSlash(rel)
+			}
+			m.HideLocalPath()
 			return m, append(left, "WSDL not copied: "+err.Error())
 		}
-		docs = d.Documents
+		known = localDocs{docs: d.Documents, seen: wsdl.See(d.Documents)}
+		if len(d.Warnings) > 0 {
+			known.until = time.Now().Add(30 * time.Second)
+		}
 		s.links.mu.Lock()
-		s.links.docs[src] = docs
+		s.links.docs[src] = known
 		s.links.mu.Unlock()
 	}
-	return m, append(left, m.EmbedLocalWSDL(docs)...)
+	return m, append(left, m.EmbedLocalWSDL(known.docs)...)
 }
 
 func (s *Server) linkHash(id string) string { v, _ := s.DB.Meta(linkKey + id); return v }
@@ -347,6 +370,9 @@ func (s *Server) projectReload(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	m.Project["id"], m.Project["file"] = str(in.Project, "id"), dir
+	if w := str(in.Project, "workspace"); w != "" {
+		m.Project["workspace"] = w
+	}
 	changed := str(m.Project, "source") != str(in.Project, "source") || str(m.Project, "remoteSource") != str(in.Project, "remoteSource")
 	if projfile.NeedsSourceReview(m.Project) && (changed || in.Project["sourceReview"] == true) {
 		m.Project["sourceReview"] = true

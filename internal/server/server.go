@@ -68,7 +68,7 @@ func New(dataDir, token string) (*Server, error) {
 	}
 	return &Server{DataDir: dataDir, Token: token, DB: db, Mocks: mock.NewManager(),
 		access: accessState{session: randomKey(), link: randomKey(), launch: map[string]bool{}},
-		links:  linkState{docs: map[string][]string{}, errs: map[string]string{}}}, nil
+		links:  linkState{docs: map[string]localDocs{}, errs: map[string]string{}}}, nil
 }
 
 // Close flushes and closes the database.
@@ -420,9 +420,19 @@ func (s *Server) restorable(e *store.Entry) any {
 // (GET ?id=N) or deletes (DELETE ?id=N, ?request=ID, or everything).
 func (s *Server) historyH(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
-	id, _ := strconv.ParseInt(q.Get("id"), 10, 64)
+	id, err := int64(0), error(nil)
+	if q.Has("id") {
+		if id, err = strconv.ParseInt(q.Get("id"), 10, 64); err != nil || id < 1 {
+			jsonErr(w, 400, "id must be the number of a history entry")
+			return
+		}
+	}
 	switch r.Method {
 	case http.MethodDelete:
+		if q.Has("request") && q.Get("request") == "" { // without either, everything goes
+			jsonErr(w, 400, "name the request")
+			return
+		}
 		if err := s.DB.DeleteHistory(id, q.Get("request")); err != nil {
 			jsonErr(w, 500, err.Error())
 			return

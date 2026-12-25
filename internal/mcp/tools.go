@@ -882,7 +882,10 @@ func (s *Server) do(ctx context.Context, v *view, req, shown soapclient.Request,
 }
 
 func (s *Server) record(e store.Entry) {
-	if s.db != nil {
+	if s.db == nil {
+		return
+	}
+	if on, _ := s.db.HistorySettings(); on {
 		_ = s.db.AddHistory(e)
 	}
 }

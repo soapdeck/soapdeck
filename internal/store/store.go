@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -572,7 +573,18 @@ func scrub(h map[string]string) string {
 }
 
 // AddHistory records a sent request and what came back, then trims old rows.
-func (d *DB) AddHistory(e Entry) error { return d.AddHistoryKeep(e, 0) }
+func (d *DB) AddHistory(e Entry) error {
+	_, keep := d.HistorySettings()
+	return d.AddHistoryKeep(e, keep)
+}
+
+// HistorySettings returns whether sends are recorded and how many are kept (0: the default), as set in the interface.
+func (d *DB) HistorySettings() (on bool, keep int) {
+	var off, n sql.NullString
+	_ = d.db.QueryRow(`SELECT json_extract(v,'$.settings.history') = 0, json_extract(v,'$.settings.historyKeep') FROM meta WHERE k='workspace'`).Scan(&off, &n)
+	k, _ := strconv.ParseFloat(n.String, 64)
+	return off.String != "1", int(k)
+}
 
 // AddHistoryKeep is AddHistory keeping at most keep entries (0 = the default of 5000).
 func (d *DB) AddHistoryKeep(e Entry, keep int) error {
