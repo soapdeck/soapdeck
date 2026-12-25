@@ -3,7 +3,6 @@ package codegen
 import (
 	"bytes"
 	"encoding/json"
-	"net/url"
 	"regexp"
 	"sort"
 	"strconv"
@@ -446,12 +445,15 @@ func (p *prep) java() string {
 	l.add("")
 	l.add("        HttpClient.Builder builder = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(%d));", p.timeout)
 	if p.proxy != "" {
-		if u, err := url.Parse(p.proxy); err == nil && u.Hostname() != "" {
+		if u, restore, err := parseTemplate(p.proxy); err == nil && u.Hostname() != "" {
 			port := u.Port()
 			if port == "" {
 				port = "8080"
 			}
-			l.add("        builder.proxy(ProxySelector.of(new InetSocketAddress(%s, %s)));", jsq(u.Hostname()), port)
+			if v := restore(port); v != port { // a ${variable}: only its name is known, which is not a number
+				port = "Integer.parseInt(" + jsq(v) + ")"
+			}
+			l.add("        builder.proxy(ProxySelector.of(new InetSocketAddress(%s, %s)));", jsq(restore(u.Hostname())), port)
 		}
 	}
 	tlsCtx := p.p12File != "" || p.caFile != ""

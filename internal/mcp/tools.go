@@ -353,6 +353,14 @@ func (s *Server) listProjects(ctx context.Context, a map[string]any) (any, error
 	return map[string]any{"projects": ps, "environments": envs, "connectionProfiles": profiles}, nil
 }
 
+type loadedWSDL struct {
+	d    *wsdl.Definitions
+	seen *wsdl.Seen
+}
+
+// wsdlMaxAge is how long the WSDL of a project that comes from a server is used without asking again.
+const wsdlMaxAge = time.Minute
+
 // definitions loads a WSDL. forAgent says that the agent chose the address: then -allow-host applies to everything
 // that is fetched for it.
 func (s *Server) definitions(src string, prof *suite.Profile, forAgent bool) (*wsdl.Definitions, error) {
@@ -363,10 +371,10 @@ func (s *Server) definitions(src string, prof *suite.Profile, forAgent bool) (*w
 		key += "\x00" + prof.ID
 	}
 	s.mu.Lock()
-	d := s.defs[key]
+	known, ok := s.defs[key]
 	s.mu.Unlock()
-	if d != nil {
-		return d, nil
+	if ok && !forAgent && !known.seen.Stale(wsdlMaxAge) { // an agent that asks to load a WSDL wants it as it is now
+		return known.d, nil
 	}
 	c, err := soapclient.HTTPClient(tlsCfg, proxy)
 	if err != nil {
@@ -375,7 +383,8 @@ func (s *Server) definitions(src string, prof *suite.Profile, forAgent bool) (*w
 	if forAgent {
 		c.Transport = allowedHosts{s, c.Transport}
 	}
-	d, err = wsdl.Load(src, c)
+	defer c.CloseIdleConnections()
+	d, err := wsdl.Load(src, c)
 	if err != nil && forAgent {
 		return nil, ownWords{err}
 	}
@@ -383,7 +392,7 @@ func (s *Server) definitions(src string, prof *suite.Profile, forAgent bool) (*w
 		return nil, err
 	}
 	s.mu.Lock()
-	s.defs[key] = d
+	s.defs[key] = loadedWSDL{d, wsdl.See(d.Documents)}
 	s.mu.Unlock()
 	return d, nil
 }
@@ -910,6 +919,7 @@ func (s *Server) sendRequest(ctx context.Context, a map[string]any) (any, error)
 			return nil, err
 		}
 	}
+	wsdl.ForgetSchemaAfter(suite.Substitute(p.Source, vars), wsdlMaxAge)
 	if r.ValidateBeforeSend {
 		if err := suite.ValidateRequest(ctx, req, suite.TargetFor(v.ws, p, r), vars, false); err != nil {
 			return nil, err
@@ -1000,9 +1010,11 @@ func (s *Server) runSuite(ctx context.Context, a map[string]any) (any, error) {
 		}
 	}
 	envID := argStr(a, "env")
-	if _, err := v.envVars(envID); err != nil {
+	env, err := v.envVars(envID)
+	if err != nil {
 		return nil, err
 	}
+	wsdl.ForgetSchemaAfter(suite.Substitute(p.Source, suite.Merge(env, argVars(a))), wsdlMaxAge)
 	if e := v.ws.Env(envID); e != nil {
 		envID = e.ID
 	}

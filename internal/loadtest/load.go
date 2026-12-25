@@ -305,6 +305,16 @@ func Run(ctx context.Context, ws *suite.Workspace, projectID, requestID string, 
 			}
 			active.Add(1)
 			defer active.Add(-1)
+			client := client
+			clients := &soapclient.Clients{} // a user keeps its connections from one run of the case to the next
+			defer clients.Close()
+			if !caseMode && built.Auth.Type == "ntlm" { // it logs in a connection, so users cannot share them
+				var err error
+				if client, err = clients.For(suite.ApplyVars(built, base)); err != nil {
+					st.record(0, 0, 0, err.Error())
+					return
+				}
+			}
 			for iter := 1; !done(); iter++ {
 				if gate != nil {
 					select {
@@ -326,7 +336,7 @@ func Run(ctx context.Context, ws *suite.Workspace, projectID, requestID string, 
 				if caseMode {
 					v["_loadIteration"] = fmt.Sprint(iter)
 					t0 := time.Now()
-					res, err := suite.Run(ctx, ws, p.ID, cfg.SuiteID, suite.Options{EnvID: envID, CaseID: cfg.CaseID, Vars: suite.Merge(vars, map[string]string{"_user": v["_user"], "_loadIteration": v["_loadIteration"]}), RequestTimeout: cfg.TimeoutSec})
+					res, err := suite.Run(ctx, ws, p.ID, cfg.SuiteID, suite.Options{EnvID: envID, CaseID: cfg.CaseID, Clients: clients, Vars: suite.Merge(vars, map[string]string{"_user": v["_user"], "_loadIteration": v["_loadIteration"]}), RequestTimeout: cfg.TimeoutSec})
 					if ctx.Err() != nil {
 						return
 					}

@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/soapdeck/soapdeck/internal/query"
+	"github.com/soapdeck/soapdeck/internal/soapclient"
 )
 
 type caseFlow struct {
@@ -16,6 +17,7 @@ type caseFlow struct {
 	check          func(string) error
 	jar            http.CookieJar
 	requestTimeout int
+	clients        *soapclient.Clients
 }
 
 func branchTarget(st *Step, c *Case, vars, bodies map[string]string) (int, error) {
