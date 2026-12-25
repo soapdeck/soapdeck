@@ -9,6 +9,8 @@ import (
 	"golang.org/x/text/encoding"
 	"golang.org/x/text/encoding/charmap"
 	"golang.org/x/text/encoding/unicode"
+
+	"github.com/soapdeck/soapdeck/internal/xmldom"
 )
 
 type RequestOptions struct {
@@ -51,15 +53,13 @@ func encodeEnvelope(body, name, packaging string) ([]byte, string, error) {
 	b, err := enc.NewEncoder().Bytes([]byte(body))
 	return b, name, err
 }
-func decodeEnvelope(data []byte, ct string) ([]byte, error) {
-	_, params, _ := mime.ParseMediaType(ct)
-	name := params["charset"]
-	if len(data) >= 2 && (data[0] == 0xff && data[1] == 0xfe || data[0] == 0xfe && data[1] == 0xff) {
-		name = "utf-16"
+
+// DecodeText returns a received message in UTF-8. The Content-Type names its encoding, or else the message itself does. What
+// cannot be decoded stays as it is.
+func DecodeText(data []byte, contentType string) []byte {
+	_, params, _ := mime.ParseMediaType(contentType)
+	if b, err := xmldom.DecodeAs(data, params["charset"]); err == nil {
+		return b
 	}
-	if enc := charset(name); enc != nil {
-		b, err := enc.NewDecoder().Bytes(data)
-		return declaration.ReplaceAll(b, []byte("${1}utf-8")), err
-	}
-	return data, nil
+	return data
 }

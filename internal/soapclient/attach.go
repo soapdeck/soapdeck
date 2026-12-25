@@ -252,7 +252,7 @@ func Package(env, mode, ver, action string, atts []Attachment, threshold int) (*
 	return pk, nil
 }
 
-// ParseMultipart splits a multipart/related message into its root part and attachments.
+// ParseMultipart splits a multipart/related message into its root part, in UTF-8, and attachments.
 // ok is false when contentType is not multipart/related (or cannot be parsed).
 func ParseMultipart(contentType string, data []byte) (root []byte, parts []PartInfo, ok bool) {
 	mt, params, err := mime.ParseMediaType(contentType)
@@ -297,7 +297,7 @@ func ParseMultipart(contentType string, data []byte) (root []byte, parts []PartI
 	if rootIdx < 0 {
 		return nil, nil, false
 	}
-	root = datas[rootIdx]
+	root = DecodeText(datas[rootIdx], parts[rootIdx].ContentType)
 	var atts []PartInfo
 	for i, p := range parts {
 		if i == rootIdx {

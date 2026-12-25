@@ -332,6 +332,10 @@ func (in *instance) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	cfg := in.cfg
 	in.mu.Unlock()
 	body, _ := io.ReadAll(io.LimitReader(r.Body, 32<<20))
+	envelope, parts, multi := soapclient.ParseMultipart(r.Header.Get("Content-Type"), body)
+	if !multi {
+		body = soapclient.DecodeText(body, r.Header.Get("Content-Type"))
+	}
 	entry := LogEntry{Time: start.Format("15:04:05.000"), Remote: r.RemoteAddr, Path: r.URL.Path, Request: clip(string(body))}
 	if r.TLS != nil && len(r.TLS.PeerCertificates) > 0 {
 		entry.ClientCN = r.TLS.PeerCertificates[0].Subject.String()
@@ -363,10 +367,10 @@ func (in *instance) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ver := "1.1"
-	if root, parts, ok := soapclient.ParseMultipart(r.Header.Get("Content-Type"), body); ok {
+	if multi {
 		entry.Parts = parts
-		entry.Request = clip(string(root))
-		body = soapclient.Inflate(root, parts)
+		entry.Request = clip(string(envelope))
+		body = soapclient.Inflate(envelope, parts)
 	}
 	if cfg.Decrypt != nil && cfg.Decrypt.Enabled {
 		pt, info, err := soapclient.Decrypt(body, *cfg.Decrypt, soapclient.TLSConfig{})
