@@ -4,6 +4,7 @@ package query
 import (
 	_ "embed"
 	"fmt"
+	"runtime"
 	"sync"
 	"time"
 
@@ -35,6 +36,10 @@ type engine struct {
 
 var engines sync.Pool
 
+// running has room for one query per processor. With more at the same time, each would get a part of a processor, and its
+// time limit would pass while it waits.
+var running = make(chan struct{}, runtime.GOMAXPROCS(0))
+
 func newEngine() (*engine, error) {
 	program, err := compile()
 	if err != nil {
@@ -56,6 +61,8 @@ func evaluate(xml, expression, mode, fragment string) (string, error) {
 	if len(xml) > 8<<20 || len(fragment) > 8<<20 || len(expression) > 64<<10 {
 		return "", fmt.Errorf("XML or query exceeds size limit")
 	}
+	running <- struct{}{}
+	defer func() { <-running }()
 	e, _ := engines.Get().(*engine)
 	if e == nil {
 		var err error
