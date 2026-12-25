@@ -1111,7 +1111,7 @@ async function send(p, r) {
   paintBusy();
   const w = $('#respane'); if (w) { w.innerHTML = ''; renderResponse(w, r, ui[r.id]); }
   try {
-    results[r.id] = await api('send', { body: { request: buildRequest(p, r), validateBeforeSend:r.validateBeforeSend, vars: envVars(), assertions: r.assertions, source: p.source || '', sourceReview: !!p.sourceReview, opKey: r.opKey || '', meta: { projectId: p.id, requestId: r.id, name: r.name }, history: { enabled: ST().history !== false, keep: +ST().historyKeep || 5000 } }, signal: ctl.signal });
+    results[r.id] = await api('send', { body: { request: buildRequest(p, r), validateBeforeSend:r.validateBeforeSend, vars: envVars(), assertions: r.assertions, source: p.source || '', sourceReview: !!p.sourceReview, ...(profileOf(p) && { sourceConn: { tls: profileOf(p).tls || {}, proxy: profileOf(p).proxy || '' } }), opKey: r.opKey || '', meta: { projectId: p.id, requestId: r.id, name: r.name }, history: { enabled: ST().history !== false, keep: +ST().historyKeep || 5000 } }, signal: ctl.signal });
     ui[r.id].res = ui[r.id].res === 'tls' ? 'tls' : 'body';
   } catch (e) {
     if (e.name === 'AbortError') toast('Request cancelled'); // keep the previous response on screen

@@ -343,7 +343,7 @@ func Run(ctx context.Context, ws *suite.Workspace, projectID, requestID string, 
 				var resp *soapclient.Response
 				var err error
 				if saved.ValidateBeforeSend {
-					err = suite.ValidateRequest(ctx, req, suite.TargetFor(p, saved), v, false)
+					err = suite.ValidateRequest(ctx, req, suite.TargetFor(ws, p, saved), v, false)
 				}
 				if err == nil {
 					resp, err = soapclient.Send(ctx, req)
@@ -364,7 +364,7 @@ func Run(ctx context.Context, ws *suite.Workspace, projectID, requestID string, 
 					case resp.Status >= 400:
 						msg = fmt.Sprintf("HTTP %d", resp.Status)
 					case cfg.Assertions:
-						for _, a := range suite.EvalAssertionsFor(saved.Assertions, resp, v, suite.TargetFor(p, saved)) {
+						for _, a := range suite.EvalAssertionsFor(saved.Assertions, resp, v, suite.TargetFor(ws, p, saved)) {
 							if !a.Pass {
 								msg = fmt.Sprintf("assertion failed: %s %s", a.Type, a.Value)
 								break

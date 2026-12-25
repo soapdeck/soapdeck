@@ -24,14 +24,25 @@ var (
 // LoadSchema loads a WSDL for validation. Results are cached by source, so a suite that validates every step
 // loads each WSDL once; pass fresh=true to reload (after the WSDL changed).
 func LoadSchema(source string, client *http.Client, fresh bool) (*Schema, error) {
+	return LoadSchemaWith(source, func() (*http.Client, error) { return client, nil }, fresh)
+}
+
+// LoadSchemaWith is LoadSchema with a client that is only made when the WSDL is not in the cache.
+func LoadSchemaWith(source string, connect func() (*http.Client, error), fresh bool) (*Schema, error) {
 	schemaMu.Lock()
 	defer schemaMu.Unlock()
 	if s := schemaCache[source]; s != nil && !fresh {
 		return s, nil
 	}
+	client, err := connect()
+	if err != nil {
+		return nil, err
+	}
+	if client != nil {
+		defer client.CloseIdleConnections()
+	}
 	l := newLoader(client)
 	src := strings.TrimSpace(source)
-	var err error
 	if strings.HasPrefix(src, "<") {
 		var root *xmldom.Node
 		if root, err = xmldom.Parse(strings.NewReader(src)); err == nil {

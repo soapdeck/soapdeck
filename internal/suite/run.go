@@ -162,6 +162,13 @@ func Run(ctx context.Context, ws *Workspace, projectID, suiteID string, opt Opti
 			}
 		}
 	}
+	if res.Steps == 0 && ctx.Err() == nil { // nothing was tested: that is not a pass
+		what := fmt.Sprintf("test suite %q", su.Name)
+		if opt.CaseID != "" {
+			what = fmt.Sprintf("test case %q in suite %q", opt.CaseID, su.Name)
+		}
+		return nil, fmt.Errorf("%s has no steps to run: they are missing or disabled", what)
+	}
 	res.DurationMs = time.Since(t0).Milliseconds()
 	emit(Event{Type: "done", Result: res, JUnit: JUnit(res)})
 	return res, nil
@@ -372,7 +379,7 @@ func (flow *caseFlow) runStep(ctx context.Context, ws *Workspace, p *Project, st
 		req.Transport.TimeoutSec = flow.requestTimeout
 	}
 	if saved.ValidateBeforeSend {
-		if err := ValidateRequest(ctx, req, TargetFor(p, saved), vars, false); err != nil {
+		if err := ValidateRequest(ctx, req, TargetFor(ws, p, saved), vars, false); err != nil {
 			sr.Status, sr.Error = "error", err.Error()
 			return sr
 		}
@@ -384,7 +391,7 @@ func (flow *caseFlow) runStep(ctx context.Context, ws *Workspace, p *Project, st
 		return sr
 	}
 	all := append(append([]Assertion{}, saved.Assertions...), st.Assertions...)
-	return evaluateStep(sr, st, resp, vars, bodies, resps, all, TargetFor(p, saved))
+	return evaluateStep(sr, st, resp, vars, bodies, resps, all, TargetFor(ws, p, saved))
 }
 
 func evaluateStep(sr StepResult, st *Step, resp *soapclient.Response, vars, bodies map[string]string, resps map[string]*soapclient.Response, all []Assertion, target *Target) StepResult {

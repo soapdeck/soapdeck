@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"strings"
-	"time"
 
 	"github.com/beevik/etree"
 	"github.com/soapdeck/soapdeck/internal/soapclient"
@@ -43,19 +42,11 @@ func ValidateRequest(ctx context.Context, r soapclient.Request, target *Target, 
 	} else if target.Review {
 		return ErrSourceReview
 	} else {
-		c, e := soapclient.HTTPClient(r.TLS, r.Proxy)
-		if e != nil {
-			return e
+		t := *target
+		if t.Conn == nil {
+			t.Conn = &Connection{TLS: r.TLS, Proxy: r.Proxy}
 		}
-		defer c.CloseIdleConnections()
-		if deadline, ok := ctx.Deadline(); ok {
-			left := time.Until(deadline)
-			if left <= 0 {
-				return context.DeadlineExceeded
-			}
-			c.Timeout = min(c.Timeout, left)
-		}
-		schema, e := wsdl.LoadSchema(Substitute(target.Source, vars), c, fresh)
+		schema, e := t.schema(ctx, vars, fresh)
 		if e != nil {
 			return e
 		}
