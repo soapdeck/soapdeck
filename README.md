@@ -22,7 +22,7 @@ Download the archive for your system from [Releases](https://github.com/soapdeck
 <details>
 <summary>Supported protocols, formats and security options</summary>
 
-- WSDL 1.1 and 2.0 from URL, file path, uploaded file(s) / folder (drag and drop works; stored in the data dir so relative imports keep working) or pasted XML; `wsdl:import`/`include`, `xsd:import/include`, SOAP 1.1 + 1.2 bindings, document/rpc, SOAP headers. For WSDL 2.0: interfaces (with `extends`), `wsoap:version`/`wsoap:action`, `wsam:Action`, `#any`/`#none` messages, in-only/in-out/robust-in-only/in-opt-out patterns. HTTP bindings and service-initiated patterns are skipped with a warning
+- WSDL 1.1 and 2.0 from URL, file path, uploaded file(s) / folder (drag and drop works; stored in the data dir so relative imports keep working) or pasted XML, in UTF-8, UTF-16, ISO-8859-1, windows-1252 and other encodings; `wsdl:import`/`include`, `xsd:import/include`, SOAP 1.1 + 1.2 bindings, document/rpc, SOAP headers. For WSDL 2.0: interfaces (with `extends`), `wsoap:version`/`wsoap:action`, `wsam:Action`, `#any`/`#none` messages, in-only/in-out/robust-in-only/in-opt-out patterns. HTTP bindings and service-initiated patterns are skipped with a warning
 - Sample request generation from XSD (sequence/choice/all, extension, groups, enums, attributes, recursion guard)
 - Send with SOAPAction / SOAP 1.2 action param, custom headers, Basic, Bearer, Digest and NTLMv2 auth, WS-Security UsernameToken (text/digest, nonce, created), Timestamp, WS-Addressing (1.0 or 2004/08, with From/ReplyTo/FaultTo/RelatesTo/MessageID overrides and mustUnderstand under **Advanced WS-Addressing**), and X.509 XML signatures (exclusive c14n; RSA or ECDSA; SHA-1/256/512; Body, Timestamp and Addressing headers; key reference as BinarySecurityToken, issuer+serial, SKI or thumbprint; PKCS#12 or PEM, or reuse the mTLS identity)
 - Mutual TLS (PEM or PKCS#12), custom CAs, SNI override, min TLS version, proxy, timeouts; server certificate/TLS details shown per response
@@ -66,7 +66,7 @@ A project can live in a folder you commit to git. Click the folder icon on a pro
 - `requests/<name>.xml`: one file per request body
 - `wsdl/`: copies of local WSDL and XSD files (a WSDL loaded from a URL stays a URL)
 
-After that, every change is written to the folder. If the folder changes outside SoapDeck (for example after a `git pull`), the project shows a **changed** badge and SoapDeck stops writing to it until you click **Reload from folder**. If the changed project sends requests to a server they did not go to before, SoapDeck shows you the server first, because your saved passwords and variables would go there.
+After that, every change is written to the folder. If the folder changes outside SoapDeck (for example after a `git pull`), the project shows a **changed** badge and SoapDeck stops writing to it until you click **Reload from folder**. SoapDeck removes only files it wrote itself, so notes, scripts and other files you keep in the folder stay. If the project file cannot be read, for example in the middle of a git merge, SoapDeck writes nothing. If the changed project sends requests to a server they did not go to before, SoapDeck shows you the server first, because your saved passwords and variables would go there.
 
 **Secrets are left out**: passwords, bearer tokens, PKCS#12 passwords and private keys stay in your local SoapDeck. So do headers, suite variables and **Set** steps with names such as `X-Api-Key` or `password`, passwords and keys in addresses, and the password of a UsernameToken typed into a message. `soapdeck.json` lists where secrets were left out, so a teammate knows what to fill in; better still, use `${variables}` from an environment. Reloading keeps your local secrets.
 
@@ -133,6 +133,7 @@ Running `soapdeck` opens the UI in its own application window (no tabs or addres
 - `-ui window` (default), `-ui browser` (a tab in your default browser, keeps running), `-ui none` (server only; `-no-open` is the same).
 - If no Chromium-family browser is found, it opens the default browser and keeps running until Ctrl+C. Set `SOAPDECK_BROWSER` to a browser executable to choose one.
 - The address works only in the window that SoapDeck opened, because other people who use the computer can reach it too. To use another browser, start with `-ui browser` or `-ui none` and open the link that ends in `#key=…` from the terminal. It works until SoapDeck stops, so don't share it.
+- You can open SoapDeck in more than one window. Changes from both are kept: when two windows change the same request or suite at the same time, SoapDeck keeps both versions.
 - On Windows the console window is closed when started by double-click; from a terminal it stays attached. The `test` and `load` subcommands never open a window.
 
 ### Where the certificate is configured
@@ -180,7 +181,7 @@ The history leaves out headers that carry credentials and UsernameToken password
 
 ## Settings
 **Settings → Settings** holds the app-wide preferences, grouped into Requests, Default headers, Editor, History and Stored secrets. They are stored in the database with the workspace.
-- **Requests:** User-Agent (default `SoapDeck/<version>`), default timeout when the connection profile sets none, whether to follow HTTP redirects, and default headers sent with every request. These also apply to `soapdeck test` and `soapdeck load`. A request's own header with the same name wins.
+- **Requests:** User-Agent (default `SoapDeck/<version>`), default timeout when the connection profile sets none, whether to follow HTTP redirects (307 and 308 on the same host; a 301, 302 or 303 would drop the message and is shown as an error), and default headers sent with every request. These also apply to `soapdeck test` and `soapdeck load`. A request's own header with the same name wins.
 - **Editor and viewer:** code font size, indentation for Format XML and Pretty (2 or 4 spaces, or a tab), and whether responses are pretty-printed and wrapped by default. The viewer's Wrap button updates the same setting.
 - **History:** turn recording on or off, choose how many entries to keep, and clear it.
 
