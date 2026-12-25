@@ -84,7 +84,11 @@ type loader struct {
 	client    *http.Client
 	files     memFiles // when set, documents are read from here only (LoadFiles)
 	visited   map[string]bool
+	reads     int // documents read, and the times one was read again for another namespace
+	bytes     int
+	tooMany   error
 	docs      []string
+	noNS      map[string]bool // XSDs without a targetNamespace
 	warnings  []string
 	messages  map[qn]*xmldom.Node
 	portTypes map[qn]*xmldom.Node
@@ -109,7 +113,7 @@ func newLoader(c *http.Client) *loader {
 	if c == nil {
 		c = http.DefaultClient
 	}
-	return &loader{client: c, visited: map[string]bool{},
+	return &loader{client: c, visited: map[string]bool{}, noNS: map[string]bool{},
 		messages: map[qn]*xmldom.Node{}, portTypes: map[qn]*xmldom.Node{}, bindings: map[qn]*xmldom.Node{}, policies: map[string]*xmldom.Node{}, ifaces: map[qn]*xmldom.Node{}, bindings2: map[qn]*xmldom.Node{},
 		elements: map[qn]*item{}, ctypes: map[qn]*item{}, stypes: map[qn]*item{},
 		groups: map[qn]*item{}, agroups: map[qn]*item{}, attrs: map[qn]*item{}}
@@ -118,20 +122,7 @@ func newLoader(c *http.Client) *loader {
 // Load reads a WSDL from a URL, a file path, or raw XML text.
 func Load(source string, client *http.Client) (*Definitions, error) {
 	l := newLoader(client)
-	src := strings.TrimSpace(source)
-	var root *xmldom.Node
-	var err error
-	if strings.HasPrefix(src, "<") {
-		root, err = xmldom.Parse(strings.NewReader(src))
-		if err != nil {
-			return nil, fmt.Errorf("parse WSDL text: %w", err)
-		}
-		l.docs = append(l.docs, "(pasted)")
-		err = l.addRoot(root, "")
-	} else {
-		err = l.loadDoc(src, true)
-	}
-	if err != nil {
+	if err := l.load(source); err != nil {
 		return nil, err
 	}
 	d := l.build()
@@ -139,10 +130,32 @@ func Load(source string, client *http.Client) (*Definitions, error) {
 		d.Profile = l.basicProfile()
 	}
 	d.Source = source
-	if len(src) > 0 && src[0] == '<' {
+	if IsText(source) {
 		d.Source = "(pasted WSDL)"
 	}
 	return d, nil
+}
+
+func (l *loader) load(source string) error {
+	if !IsText(source) {
+		return l.loadRoot(strings.TrimSpace(source))
+	}
+	root, err := xmldom.Parse(strings.NewReader(trimText(source)))
+	if err != nil {
+		return fmt.Errorf("parse WSDL text: %w", err)
+	}
+	l.docs = append(l.docs, "(pasted)")
+	if err := l.addRoot(root, ""); err != nil {
+		return err
+	}
+	return l.tooMany
+}
+
+func (l *loader) loadRoot(loc string) error {
+	if err := l.loadDoc(loc, true); err != nil {
+		return err
+	}
+	return l.tooMany
 }
 
 func (l *loader) addRoot(root *xmldom.Node, loc string) error {
@@ -164,13 +177,35 @@ func (l *loader) addRoot(root *xmldom.Node, loc string) error {
 	return nil
 }
 
+// The largest known WSDLs have some hundred documents. A server that makes up a new import in each would go on forever.
+const (
+	maxDocuments = 2000
+	maxBytes     = 256 << 20
+)
+
+// read fetches one more document. After the limit it returns the same error for all, and loading stops.
+func (l *loader) read(loc string) ([]byte, error) {
+	if l.reads++; l.reads > maxDocuments && l.tooMany == nil {
+		l.tooMany = fmt.Errorf("the WSDL imports more than %d documents, so loading stopped at %s", maxDocuments, loc)
+	}
+	if l.tooMany != nil {
+		return nil, l.tooMany
+	}
+	data, err := l.fetch(loc)
+	if l.bytes += len(data); l.bytes > maxBytes {
+		l.tooMany = fmt.Errorf("the documents of the WSDL are over %d MB together, so loading stopped at %s", maxBytes>>20, loc)
+		return nil, l.tooMany
+	}
+	return data, err
+}
+
 func (l *loader) loadDoc(loc string, isRoot bool) error {
 	loc = normLoc(loc)
-	if l.visited[loc] {
+	if l.visited[loc] || l.tooMany != nil {
 		return nil
 	}
 	l.visited[loc] = true
-	data, err := l.fetch(loc)
+	data, err := l.read(loc)
 	if err != nil {
 		return fmt.Errorf("load %s: %w", loc, err)
 	}
@@ -213,7 +248,8 @@ func normLoc(loc string) string {
 }
 
 func isHTTP(s string) bool {
-	return strings.HasPrefix(s, "http://") || strings.HasPrefix(s, "https://")
+	scheme, _, ok := strings.Cut(s, "://")
+	return ok && (strings.EqualFold(scheme, "http") || strings.EqualFold(scheme, "https"))
 }
 
 func resolveLoc(base, ref string) string {
@@ -319,18 +355,29 @@ func (l *loader) addSchema(n *xmldom.Node, loc, tnsOverride string) {
 			if sl == "" {
 				continue
 			}
-			l.loadSchemaDoc(resolveLoc(loc, sl), tns)
+			ns := tns
+			if c.Local == "import" {
+				ns = c.Attr("namespace")
+			}
+			l.loadSchemaDoc(resolveLoc(loc, sl), ns)
 		}
 	}
 }
 
+// loadSchemaDoc reads an XSD. One without a namespace of its own takes that of the schema that includes it, so it is read
+// again for each.
 func (l *loader) loadSchemaDoc(loc, tnsOverride string) {
 	loc = normLoc(loc)
-	if l.visited[loc] {
+	again := l.noNS[loc]
+	key := loc
+	if again {
+		key += "\x00" + tnsOverride
+	}
+	if l.visited[key] || l.tooMany != nil {
 		return
 	}
-	l.visited[loc] = true
-	data, err := l.fetch(loc)
+	l.visited[key] = true
+	data, err := l.read(loc)
 	if err != nil {
 		l.warn("schema %s: %v", loc, err)
 		return
@@ -344,7 +391,18 @@ func (l *loader) loadSchemaDoc(loc, tnsOverride string) {
 		l.warn("schema %s: not an XML schema (root element is %s)", loc, root.Local)
 		return
 	}
-	l.docs = append(l.docs, loc) // these files are copied into exports, so only real schemas count
+	if !again {
+		l.docs = append(l.docs, loc) // these files are copied into exports, so only real schemas count
+	}
+	if root.Attr("targetNamespace") == "" {
+		l.noNS[loc], l.visited[loc+"\x00"+tnsOverride] = true, true
+		if root.Lookup("") == "" { // names without a prefix mean the adopted namespace too
+			if root.NS == nil {
+				root.NS = map[string]string{}
+			}
+			root.NS[""] = tnsOverride
+		}
+	}
 	l.addSchema(root, loc, tnsOverride)
 }
 
@@ -497,44 +555,86 @@ func (l *loader) buildOperation(ver, defStyle string, bop, pt *xmldom.Node) Oper
 	return op
 }
 
+// messageBinding says where the parts of a message go.
+type messageBinding struct {
+	use, ns  string
+	parts    []*xmldom.Node // in the Body
+	headers  []*xmldom.Node // the soap:header elements
+	attached []string       // parts that travel beside the envelope, with their types
+}
+
+// bindingOf reads the input or output of an operation in a binding.
+func (l *loader) bindingOf(dir, msg *xmldom.Node) messageBinding {
+	var b messageBinding
+	var named, elsewhere = map[string]bool(nil), map[string]bool{}
+	types := map[string]string{}
+	var order []string
+	var read func(*xmldom.Node)
+	read = func(n *xmldom.Node) {
+		for _, c := range n.Children {
+			switch c.Local {
+			case "multipartRelated", "part": // SOAP with attachments: the body is one of the parts
+				read(c)
+			case "body":
+				b.use, b.ns = c.Attr("use"), c.Attr("namespace")
+				if c.HasAttr("parts") {
+					named = map[string]bool{}
+					for _, x := range strings.Fields(c.Attr("parts")) {
+						named[x] = true
+					}
+				}
+			case "header":
+				b.headers = append(b.headers, c)
+				q := qn{}
+				if q.ns, q.local = c.QName(c.Attr("message")); l.messages[q] == msg { // another message can have a part of the same name
+					elsewhere[c.Attr("part")] = true
+				}
+			case "content":
+				p := c.Attr("part")
+				if p == "" {
+					continue
+				}
+				if elsewhere[p] = true; types[p] == "" {
+					order = append(order, p)
+				} else {
+					types[p] += ", "
+				}
+				types[p] += orDefault(c.Attr("type"), "any type")
+			}
+		}
+	}
+	if dir != nil {
+		read(dir)
+	}
+	if msg != nil {
+		for _, pn := range msg.Elems("part") {
+			if n := pn.Attr("name"); (named != nil && named[n]) || (named == nil && !elsewhere[n]) {
+				b.parts = append(b.parts, pn)
+			}
+		}
+	}
+	for _, p := range order {
+		if !named[p] {
+			b.attached = append(b.attached, p+" ("+types[p]+")")
+		}
+	}
+	return b
+}
+
 // renderMessage builds a sample SOAP envelope for one direction of an operation.
 func (l *loader) renderMessage(ver string, op *Operation, dir *xmldom.Node, msg *xmldom.Node, rpcWrapper string) string {
 	g := &gen{l: l, prefixes: map[string]string{}, stack: map[string]int{}}
 	var bodyXML, headerXML strings.Builder
-	var bodyNS string
-	var bodyParts map[string]bool
-	headerBound := map[string]bool{}
-	if dir != nil {
-		for _, c := range dir.Children {
-			switch c.Local {
-			case "body":
-				if u := c.Attr("use"); u != "" {
-					op.Use = u
-				}
-				bodyNS = c.Attr("namespace")
-				if ps := c.Attr("parts"); ps != "" {
-					bodyParts = map[string]bool{}
-					for _, x := range strings.Fields(ps) {
-						bodyParts[x] = true
-					}
-				}
-			case "header":
-				l.emitHeader(g, &headerXML, c)
-				headerBound[c.Attr("part")] = true
-			}
-		}
+	b := l.bindingOf(dir, msg)
+	if b.use != "" {
+		op.Use = b.use
+	}
+	bodyNS := b.ns
+	for _, h := range b.headers {
+		l.emitHeader(g, &headerXML, h)
 	}
 	if msg != nil {
-		var parts []*xmldom.Node
-		for _, pn := range msg.Elems("part") {
-			if bodyParts != nil && !bodyParts[pn.Attr("name")] {
-				continue
-			}
-			if bodyParts == nil && headerBound[pn.Attr("name")] {
-				continue
-			}
-			parts = append(parts, pn)
-		}
+		parts := b.parts
 		if op.Style == "rpc" {
 			ind := 2
 			tag := rpcWrapper
@@ -551,6 +651,9 @@ func (l *loader) renderMessage(ver string, op *Operation, dir *xmldom.Node, msg 
 				g.partXML(&bodyXML, pn, 2, false)
 			}
 		}
+	}
+	for _, a := range b.attached {
+		bodyXML.WriteString("    <!--" + strings.ReplaceAll(esc("The part "+a+" is not in the Body: add it under Attachments"), "--", "- -") + "-->\n")
 	}
 	return g.envelope(ver, headerXML.String(), bodyXML.String())
 }
@@ -631,3 +734,14 @@ func (l *loader) usesAddressing(b *xmldom.Node) bool {
 	}
 	return scan(b)
 }
+
+// IsText reports whether a WSDL source is the document itself, not where to find it.
+func IsText(source string) bool { return strings.HasPrefix(trimText(source), "<") }
+
+// trimText takes off spaces and the byte-order mark that editors put before a document.
+func trimText(s string) string {
+	return strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(s), "\ufeff"))
+}
+
+// IsURL reports whether a WSDL source is an address on a server.
+func IsURL(source string) bool { return isHTTP(strings.TrimSpace(source)) }

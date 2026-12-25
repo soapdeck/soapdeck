@@ -276,8 +276,7 @@ func sortedKeys(m map[string]any) []string {
 }
 
 func isRemote(s string) bool {
-	s = strings.ToLower(strings.TrimSpace(s))
-	return strings.HasPrefix(s, "http://") || strings.HasPrefix(s, "https://") || strings.HasPrefix(s, "<")
+	return wsdl.IsURL(s) || wsdl.IsText(s)
 }
 
 // EmbedLocalWSDL copies a local WSDL source into m.Files and points the project at the copy, so the

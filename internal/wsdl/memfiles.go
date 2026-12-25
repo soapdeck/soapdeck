@@ -21,7 +21,7 @@ func LoadFiles(main string, files map[string][]byte) (*Definitions, error) {
 		l.files[cleanName(name)] = data
 	}
 	main = cleanName(main)
-	if err := l.loadDoc(main, true); err != nil {
+	if err := l.loadRoot(main); err != nil {
 		return nil, err
 	}
 	d := l.build()

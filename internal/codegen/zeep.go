@@ -168,7 +168,7 @@ func (p *prep) pyZeep() (string, error) {
 		return "", fmt.Errorf("zeep needs the request's WSDL and operation: pick an operation of a WSDL project")
 	}
 	wsdl := p.in.WSDL
-	if strings.HasPrefix(strings.TrimSpace(wsdl), "<") {
+	if strings.HasPrefix(strings.TrimLeft(wsdl, "\ufeff \t\r\n"), "<") {
 		p.note("The WSDL was pasted into SoapDeck: save it as service.wsdl next to the code.")
 		wsdl = "service.wsdl"
 	}

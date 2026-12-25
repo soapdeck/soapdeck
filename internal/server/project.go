@@ -57,7 +57,7 @@ func (s *Server) manifestFor(project map[string]any, profiles []map[string]any) 
 		src = wsdl.LocalPath(src)
 		m.Project["source"] = src
 	}
-	if src == "" || strings.HasPrefix(src, "<") || strings.Contains(src, "://") || strings.Contains(src, "${") {
+	if src == "" || wsdl.IsText(src) || strings.Contains(src, "://") || strings.Contains(src, "${") {
 		return m, left
 	}
 	s.links.mu.Lock()

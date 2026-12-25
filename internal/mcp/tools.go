@@ -325,7 +325,7 @@ func (s *Server) listProjects(ctx context.Context, a map[string]any) (any, error
 	for i := range v.ws.Projects {
 		p := &v.ws.Projects[i]
 		src, raw, file := v.source(p)
-		if strings.HasPrefix(strings.TrimSpace(src), "<") {
+		if wsdl.IsText(src) {
 			src = "(pasted WSDL)"
 		}
 		x := proj{ID: p.ID, Name: p.Name, Workspace: v.ws.WorkspaceName(p), WSDL: v.redact.text(src), Folder: file, Requests: len(p.Requests), WithoutWSDL: raw}
@@ -634,7 +634,7 @@ func (s *Server) generateCode(ctx context.Context, a map[string]any) (any, error
 	}
 	src, _, _ := v.source(p)
 	src = v.redact.text(src)
-	if strings.HasPrefix(strings.TrimSpace(src), "<") {
+	if wsdl.IsText(src) {
 		src = ""
 	}
 	in := codegen.Input{Request: req, Lang: argStr(a, "lang"), WSDL: src, Variables: argVars(map[string]any{"vars": a["variables"]})}
