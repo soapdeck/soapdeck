@@ -164,7 +164,7 @@ func runScript(ctx context.Context, in scriptInput) (out scriptOutput) {
 		}
 	})
 	if _, err := vm.RunProgram(prelude); err != nil {
-		out.status, out.message = "error", err.Error()
+		out.status, out.message = classify(vm, err)
 		return
 	}
 	thrower := func(err error) { panic(vm.NewGoError(err)) }
@@ -176,7 +176,7 @@ func runScript(ctx context.Context, in scriptInput) (out scriptOutput) {
 	makeVars, _ := goja.AssertFunction(vm.Get("__makeVars"))
 	varsObj, err := makeVars(goja.Undefined(), initVars)
 	if err != nil {
-		out.status, out.message = "error", err.Error()
+		out.status, out.message = classify(vm, err)
 		return
 	}
 	_ = vm.Set("vars", varsObj)
@@ -229,7 +229,7 @@ func runScript(ctx context.Context, in scriptInput) (out scriptOutput) {
 
 	fnVal, err := vm.RunProgram(program)
 	if err != nil {
-		out.status, out.message = "error", tidyError(err.Error())
+		out.status, out.message = classify(vm, err)
 		return
 	}
 	fn, _ := goja.AssertFunction(fnVal)
