@@ -54,6 +54,7 @@ type SuiteResult struct {
 	Failed     int          `json:"failed"`
 	Errors     int          `json:"errors"`
 	Skipped    int          `json:"skipped"`
+	Stopped    bool         `json:"stopped,omitempty"` // before every step was done
 }
 
 func (r *SuiteResult) OK() bool { return r.Failed == 0 && r.Errors == 0 }
@@ -171,6 +172,7 @@ func Run(ctx context.Context, ws *Workspace, projectID, suiteID string, opt Opti
 		return nil, fmt.Errorf("%s has no steps to run: they are missing or disabled", what)
 	}
 	res.DurationMs = time.Since(t0).Milliseconds()
+	res.Stopped = ctx.Err() != nil
 	emit(Event{Type: "done", Result: res, JUnit: JUnit(res)})
 	return res, nil
 }
@@ -268,6 +270,9 @@ func (flow *caseFlow) runCase(ctx context.Context, ws *Workspace, p *Project, c 
 		}
 		if ctx.Err() == context.DeadlineExceeded && sr.Status != "skipped" {
 			sr.Status, sr.Error = "error", "case deadline exceeded"
+		}
+		if ctx.Err() == context.Canceled && strings.Contains(sr.Error, context.Canceled.Error()) {
+			sr.Error = "stopped before it was done"
 		}
 		if c.DiscardOK && sr.Status == "pass" {
 			sr.Response, sr.Request, sr.Extracted, sr.Assertions = "", "", nil, nil
