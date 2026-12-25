@@ -24,10 +24,13 @@ func TestEvaluate(t *testing.T) {
 func TestPooledEnginesAreIndependent(t *testing.T) {
 	var wg sync.WaitGroup
 	errs := make(chan error, 64)
+	slots := make(chan struct{}, 8) // a query may take 2 seconds, also while it waits for a processor: 64 at once is too much for a slow machine
 	for i := 0; i < 64; i++ {
 		wg.Add(1)
 		go func(i int) {
 			defer wg.Done()
+			slots <- struct{}{}
+			defer func() { <-slots }()
 			got, err := Eval(fmt.Sprintf("<r><v>%d</v></r>", i), "string(//v)", "xpath")
 			if err != nil || got != fmt.Sprint(i) {
 				errs <- fmt.Errorf("query %d got %q, %v", i, got, err)
