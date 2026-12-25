@@ -11,6 +11,7 @@ import (
 	"crypto/x509/pkix"
 	"encoding/hex"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"io"
 	"math/big"
@@ -25,6 +26,7 @@ import (
 
 	"github.com/soapdeck/soapdeck/internal/query"
 	"github.com/soapdeck/soapdeck/internal/soapclient"
+	"github.com/soapdeck/soapdeck/internal/wsdl"
 	"github.com/soapdeck/soapdeck/internal/xmldom"
 )
 
@@ -81,6 +83,8 @@ type Config struct {
 	Sign *soapclient.Security `json:"sign,omitempty"`
 	// Decrypt, when Enabled, decrypts incoming WS-Security encrypted requests before routing.
 	Decrypt *soapclient.DecryptConfig `json:"decrypt,omitempty"`
+	// WSDL, when set, gives the WSDL that ?wsdl answers with. It is called when a client asks for it.
+	WSDL func() (*wsdl.Published, error) `json:"-"`
 }
 
 type LogEntry struct {
@@ -114,6 +118,8 @@ type instance struct {
 	status Status
 	log    []LogEntry
 	seq    map[string]int
+	pubMu  sync.Mutex // one reader of the WSDL at a time
+	pub    *wsdl.Published
 }
 
 type Manager struct {
@@ -361,16 +367,26 @@ func (in *instance) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		in.mu.Unlock()
 	}
-	if r.Method == http.MethodGet && (strings.HasSuffix(r.URL.RawQuery, "wsdl") || r.URL.RawQuery == "") {
-		finish(200, "text/plain; charset=utf-8", "SoapDeck mock service. POST SOAP requests to this URL.")
+	if r.Method == http.MethodGet && r.URL.RawQuery == "" {
+		finish(200, "text/plain; charset=utf-8", "SoapDeck mock service. POST SOAP requests to this URL. Its WSDL is at "+cfg.Path+"?wsdl.")
 		return
 	}
-	if r.Method != http.MethodPost {
+	if r.Method != http.MethodPost && r.Method != http.MethodGet {
 		finish(405, "text/plain", "POST only")
 		return
 	}
 	if cfg.Path != "/" && r.URL.Path != cfg.Path {
 		finish(404, "text/plain", "no mock at this path; use "+cfg.Path)
+		return
+	}
+	if r.Method == http.MethodGet {
+		text, err := in.wsdl(cfg, r)
+		if err != nil { // the log says why; the client may be on another computer
+			const answer = "the mock has no such WSDL document"
+			finishRaw(404, "text/plain; charset=utf-8", []byte(answer), answer+": "+err.Error())
+			return
+		}
+		finish(200, "text/xml; charset=utf-8", text)
 		return
 	}
 	ver := "1.1"
@@ -401,6 +417,11 @@ func (in *instance) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	action := strings.Trim(r.Header.Get("SOAPAction"), `" `)
 	if m := regexp.MustCompile(`action="?([^";]+)"?`).FindStringSubmatch(r.Header.Get("Content-Type")); m != nil && action == "" {
 		action = m[1]
+	}
+	if h := root.First("Header"); h != nil && action == "" {
+		if a := h.First("Action"); a != nil && strings.Contains(a.Space, "/addressing") {
+			action = a.TrimText()
+		}
 	}
 	entry.Action = action
 	ct := "text/xml; charset=utf-8"
@@ -434,12 +455,23 @@ func (in *instance) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if resp.DelayMs > 0 {
 		time.Sleep(time.Duration(resp.DelayMs) * time.Millisecond)
 	}
-	for k, v := range resp.Headers {
-		w.Header().Set(k, v)
-	}
 	st := resp.Status
 	if st == 0 {
 		st = 200
+	}
+	if st < 200 || st > 999 { // not a status of a reply: Go would drop the connection
+		finish(500, ct, faultXML(ver, "Server", fmt.Sprintf("mock: the response %q has %d as its HTTP status", resp.Name, st)))
+		return
+	}
+	own := ""
+	for k, v := range resp.Headers {
+		switch strings.ToLower(strings.TrimSpace(k)) {
+		case "content-type":
+			own = v
+		case "content-length", "transfer-encoding", "connection": // these describe the reply as it is sent
+		default:
+			w.Header().Set(k, v)
+		}
 	}
 	out := expand(resp.Body, root)
 	if resp.Packaging != "" && strings.HasPrefix(strings.TrimSpace(out), "<") {
@@ -466,7 +498,45 @@ func (in *instance) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		finishRaw(st, pk.ContentType, pk.Body, pk.Root)
 		return
 	}
-	finish(st, ct, out)
+	if own == "" {
+		finish(st, ct, out)
+		return
+	}
+	finishRaw(st, own, soapclient.EncodeText(out, own), out)
+}
+
+// wsdl returns the document of the mock's WSDL that a query such as ?wsdl or ?wsdl=2 asks for.
+func (in *instance) wsdl(cfg Config, r *http.Request) (string, error) {
+	n := 0
+	if name, number, numbered := strings.Cut(r.URL.RawQuery, "="); strings.EqualFold(name, "wsdl") && numbered && number != "" {
+		var err error
+		if n, err = strconv.Atoi(number); err != nil {
+			return "", errors.New("not a number: " + number)
+		}
+	} else if !strings.EqualFold(name, "wsdl") && !strings.EqualFold(name, "singleWsdl") {
+		return "", errors.New("ask for it with ?wsdl")
+	}
+	if cfg.WSDL == nil {
+		return "", errors.New("the mock was started without one")
+	}
+	in.pubMu.Lock()
+	defer in.pubMu.Unlock()
+	if in.pub == nil || in.pub.Stale() {
+		pub, err := cfg.WSDL()
+		if err != nil {
+			return "", err
+		}
+		in.pub = pub
+	}
+	scheme := "http://"
+	if r.TLS != nil {
+		scheme = "https://"
+	}
+	text, ok := in.pub.Doc(n, scheme+r.Host+cfg.Path) // the name the client reached it by
+	if !ok {
+		return "", errors.New("no such document")
+	}
+	return text, nil
 }
 
 func clip(s string) string {
@@ -478,10 +548,19 @@ func clip(s string) string {
 
 func pick(routes []Route, ns, name, action string) *Route {
 	if name != "" {
+		var first *Route
 		for i := range routes {
 			if routes[i].InputName == name && (routes[i].InputNS == ns || routes[i].InputNS == "") {
-				return &routes[i]
+				if routes[i].Action == action && action != "" { // several operations can take the same element
+					return &routes[i]
+				}
+				if first == nil {
+					first = &routes[i]
+				}
 			}
+		}
+		if first != nil {
+			return first
 		}
 		for i := range routes { // namespace mismatch tolerated if the name is unique
 			if routes[i].InputName == name {
@@ -597,21 +676,7 @@ func expand(s string, req *xmldom.Node) string {
 			return n.String()
 		case strings.HasPrefix(k, "req."):
 			if n := req.Find(k[4:]); n != nil {
-				t := n.TrimText()
-				var b strings.Builder
-				for _, c := range t {
-					switch c {
-					case '<':
-						b.WriteString("&lt;")
-					case '>':
-						b.WriteString("&gt;")
-					case '&':
-						b.WriteString("&amp;")
-					default:
-						b.WriteRune(c)
-					}
-				}
-				return b.String()
+				return strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;", `"`, "&quot;", "'", "&#39;", "\r", "&#xD;").Replace(n.TrimText())
 			}
 			return ""
 		}

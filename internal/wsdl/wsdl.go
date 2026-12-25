@@ -86,6 +86,7 @@ type loader struct {
 	visited   map[string]bool
 	reads     int // documents read, and the times one was read again for another namespace
 	bytes     int
+	raw       map[string][]byte // when set, keeps the documents as they were read
 	tooMany   error
 	docs      []string
 	noNS      map[string]bool // XSDs without a targetNamespace
@@ -192,6 +193,9 @@ func (l *loader) read(loc string) ([]byte, error) {
 		return nil, l.tooMany
 	}
 	data, err := l.fetch(loc)
+	if l.raw != nil {
+		l.raw[loc] = data
+	}
 	if l.bytes += len(data); l.bytes > maxBytes {
 		l.tooMany = fmt.Errorf("the documents of the WSDL are over %d MB together, so loading stopped at %s", maxBytes>>20, loc)
 		return nil, l.tooMany

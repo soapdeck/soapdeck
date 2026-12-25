@@ -90,6 +90,17 @@ func mediaType(v string) (string, map[string]string) {
 	return strings.ToLower(strings.TrimSpace(mt)), params
 }
 
+// EncodeText returns a message in the encoding that a Content-Type names, or as it is when it cannot be written in that.
+func EncodeText(s, contentType string) []byte {
+	_, params := mediaType(contentType)
+	if enc := charset(params["charset"]); enc != nil {
+		if b, err := enc.NewEncoder().Bytes([]byte(s)); err == nil {
+			return b
+		}
+	}
+	return []byte(s)
+}
+
 // DecodeText returns a received message in UTF-8. The Content-Type names its encoding, or else the message itself does. What
 // cannot be decoded stays as it is.
 func DecodeText(data []byte, contentType string) []byte {

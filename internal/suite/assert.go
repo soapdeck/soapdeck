@@ -64,14 +64,19 @@ type Connection struct {
 	Proxy string               `json:"proxy"`
 }
 
+// Client returns a client for the connection, or nil without one.
+func (c *Connection) Client(vars map[string]string) (*http.Client, error) {
+	if c == nil {
+		return nil, nil
+	}
+	r := ApplyVars(soapclient.Request{TLS: c.TLS, Proxy: c.Proxy}, vars)
+	return soapclient.HTTPClient(r.TLS, r.Proxy)
+}
+
 func (t *Target) schema(ctx context.Context, vars map[string]string, fresh bool) (*wsdl.Schema, error) {
 	return wsdl.LoadSchemaWith(Substitute(t.Source, vars), func() (*http.Client, error) {
-		if t.Conn == nil {
-			return nil, nil
-		}
-		r := ApplyVars(soapclient.Request{TLS: t.Conn.TLS, Proxy: t.Conn.Proxy}, vars)
-		c, err := soapclient.HTTPClient(r.TLS, r.Proxy)
-		if err != nil {
+		c, err := t.Conn.Client(vars)
+		if c == nil || err != nil {
 			return nil, err
 		}
 		if deadline, ok := ctx.Deadline(); ok {
