@@ -10,8 +10,6 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"net/url"
-	"path"
 	"regexp"
 	"sort"
 	"strconv"
@@ -91,8 +89,10 @@ func attr(e *etree.Element, name string) string {
 type importer struct {
 	warn        map[string]bool
 	warnings    []string
-	pendingReqs []any            // requests made for the test steps of the case being converted
-	mockSteps   []*etree.Element // Mock Response test steps, turned into mock services at the end
+	pendingReqs []any                     // requests made for the test steps of the case being converted
+	mockSteps   []*etree.Element          // Mock Response test steps, turned into mock services at the end
+	names       map[string]bool           // names of the properties in the project
+	logins      map[string]*etree.Element // the logins set per endpoint
 }
 
 func (im *importer) warnf(format string, a ...any) {
@@ -104,13 +104,28 @@ func (im *importer) warnf(format string, a ...any) {
 }
 
 var (
-	reScoped = regexp.MustCompile(`\$\{#(?:Project|TestSuite|TestCase|Global|Env|System|MockService|MockResponse)#([^}]+)\}`)
+	reScoped = regexp.MustCompile(`\$\{#(?:Project|TestSuite|TestCase|MockService|MockResponse)#([^}]+)\}`)
+	reOuter  = regexp.MustCompile(`\$\{#(Global|Env|System)#([^}]+)\}`)
 	reScript = regexp.MustCompile(`\$\{=[^}]*\}`)
 	reStep   = regexp.MustCompile(`\$\{[^#}=$][^}]*#[^}]+\}`)
 )
 
-// expand rewrites SoapUI property expansions: ${#Project#name} and the other scopes become ${name}.
+var outer = map[string]string{
+	"Global": "SoapUI's global properties", "Env": "the environment variables of the computer", "System": "Java's system properties",
+}
+
+// expand rewrites SoapUI property expansions: ${#Project#name} and the other scopes become ${name}. Values that SoapUI
+// takes from outside the project are not in the file, so the warning says which to add.
 func (im *importer) expand(s, where string) string {
+	s = reOuter.ReplaceAllStringFunc(s, func(m string) string {
+		x := reOuter.FindStringSubmatch(m)
+		name := x[2]
+		if im.names[name] { // the project has its own value under this name
+			name = strings.ToLower(x[1]) + "_" + name
+		}
+		im.warnf("%s in %s comes from %s, which are not in the project file: add the variable ${%s} to an environment", m, where, outer[x[1]], name)
+		return "${" + name + "}"
+	})
 	s = reScoped.ReplaceAllString(s, "$${$1}")
 	if reScript.MatchString(s) {
 		im.warnf("%s uses a Groovy expression ${=…}, which SoapDeck cannot run: left as text", where)
@@ -121,11 +136,11 @@ func (im *importer) expand(s, where string) string {
 	return s
 }
 
-func properties(e *etree.Element) []any {
+func (im *importer) properties(e *etree.Element, where string) []any {
 	out := []any{}
 	for _, p := range kids(kid(e, "properties"), "property") {
 		if n := text(p, "name"); n != "" {
-			out = append(out, map[string]any{"k": n, "v": text(p, "value")})
+			out = append(out, map[string]any{"k": n, "v": im.expand(text(p, "value"), fmt.Sprintf("property %q of %s", n, where))})
 		}
 	}
 	return out
@@ -159,7 +174,13 @@ func Convert(data []byte) (*Result, error) {
 	if kid(root, "encryptedContent") != nil {
 		return nil, errors.New("this SoapUI project is password-protected: remove the project password in SoapUI, save, and import again")
 	}
-	im := &importer{warn: map[string]bool{}}
+	im := &importer{warn: map[string]bool{}, names: map[string]bool{}, logins: map[string]*etree.Element{}}
+	for _, p := range root.FindElements("//properties/property") {
+		im.names[text(p, "name")] = true
+	}
+	for _, ep := range kids(kid(root, "endpointStrategy"), "endpoint") {
+		im.logins[strings.ToLower(strings.TrimSpace(ep.Text()))] = ep
+	}
 	res := &Result{}
 	pname := attr(root, "name")
 	if pname == "" {
@@ -191,6 +212,8 @@ func Convert(data []byte) (*Result, error) {
 			g.m.Project["source"] = im.wsdlSource(g.m, ie, in.definition)
 			byDef[key] = g
 			groups = append(groups, g)
+		} else if len(g.m.Files) == 0 { // SoapUI does not always save the WSDL with the first of its interfaces
+			g.m.Project["source"] = im.wsdlSource(g.m, ie, in.definition)
 		}
 		g.ifaces[in.name] = in
 		byIface[in.name] = g
@@ -232,7 +255,7 @@ func Convert(data []byte) (*Result, error) {
 
 	// test suites go to the project of the first interface they call
 	for _, ts := range kids(root, "testSuite") {
-		suite := map[string]any{"id": newID(), "name": attr(ts, "name"), "vars": properties(ts), "cases": []any{}}
+		suite := map[string]any{"id": newID(), "name": attr(ts, "name"), "vars": im.properties(ts, fmt.Sprintf("test suite %q", attr(ts, "name"))), "cases": []any{}}
 		var owner *group
 		caseIDs := map[string]string{}
 		for _, tc := range kids(ts, "testCase") {
@@ -310,16 +333,10 @@ func Convert(data []byte) (*Result, error) {
 	if n := len(kids(root, "restMockService")); n > 0 {
 		im.warnf("%d REST mock service(s) skipped: SoapDeck is for SOAP", n)
 	}
-	if kids(root, "loadTest") != nil {
-		im.warnf("load tests are not imported: use the request's Load test tab")
-	}
-	if len(kids(root, "securityTest")) > 0 {
-		im.warnf("security tests are not imported")
-	}
 	if wss := kid(root, "wssContainer"); wss != nil && len(wss.ChildElements()) > 0 {
 		im.warnf("project-level WS-Security configurations (keystores, outgoing/incoming WSS) are not imported: set signing and encryption on each request's Security tab")
 	}
-	if props := properties(root); len(props) > 0 {
+	if props := im.properties(root, "the project"); len(props) > 0 {
 		vars := map[string]any{}
 		for _, p := range props {
 			kv := p.(map[string]any)
@@ -335,77 +352,6 @@ func Convert(data []byte) (*Result, error) {
 	}
 	res.Warnings = im.warnings
 	return res, nil
-}
-
-// wsdlSource uses SoapUI's cached WSDL documents when present (offline, and the same version SoapUI used);
-// otherwise the interface's definition URL.
-func (im *importer) wsdlSource(m *projfile.Manifest, ie *etree.Element, definition string) string {
-	cache := kid(ie, "definitionCache")
-	parts := kids(cache, "part")
-	if len(parts) == 0 {
-		if u, err := url.Parse(definition); err == nil && u.Scheme == "file" {
-			p := u.Path
-			if len(p) > 2 && p[0] == '/' && p[2] == ':' {
-				p = p[1:] // file:/C:/x.wsdl
-			}
-			return p
-		}
-		return definition
-	}
-	names := map[string]string{} // URL -> local file name
-	used := map[string]bool{}
-	for _, p := range parts {
-		u := text(p, "url")
-		base := u
-		q := ""
-		if pu, err := url.Parse(u); err == nil {
-			base, q = path.Base(pu.Path), pu.RawQuery
-		}
-		base = strings.Trim(regexp.MustCompile(`[^A-Za-z0-9._-]+`).ReplaceAllString(base, "-"), "-.")
-		if base == "" || base == "/" {
-			base = "service"
-		}
-		if q != "" {
-			base += "-" + strings.Trim(regexp.MustCompile(`[^A-Za-z0-9]+`).ReplaceAllString(q, "-"), "-")
-		}
-		if path.Ext(base) == "" || q != "" {
-			if strings.Contains(text(p, "type"), "wsdl") {
-				base += ".wsdl"
-			} else {
-				base += ".xsd"
-			}
-		}
-		n := base
-		for i := 2; used[n]; i++ {
-			n = fmt.Sprintf("%s-%d%s", strings.TrimSuffix(base, path.Ext(base)), i, path.Ext(base))
-		}
-		used[n] = true
-		names[u] = n
-	}
-	// longer URLs first, so a URL that is a prefix of another does not break it
-	urls := make([]string, 0, len(names))
-	for u := range names {
-		urls = append(urls, u)
-	}
-	sort.Slice(urls, func(i, j int) bool { return len(urls[i]) > len(urls[j]) })
-	if m.Files == nil {
-		m.Files = map[string]string{}
-	}
-	for _, p := range parts {
-		content := rawText(p, "content")
-		for _, u := range urls {
-			for _, form := range []string{u, strings.ReplaceAll(u, "&", "&amp;")} {
-				content = strings.ReplaceAll(content, `"`+form+`"`, `"`+names[u]+`"`)
-				content = strings.ReplaceAll(content, `'`+form+`'`, `'`+names[u]+`'`)
-			}
-		}
-		m.Files["wsdl/"+names[text(p, "url")]] = content
-	}
-	rootURL := attr(cache, "rootPart")
-	if n, ok := names[rootURL]; ok {
-		return "wsdl/" + n
-	}
-	return "wsdl/" + names[text(parts[0], "url")]
 }
 
 // request converts a SoapUI call (or a test step's request) into a SoapDeck request.
@@ -429,30 +375,7 @@ func (im *importer) request(call *etree.Element, in *iface, op, action, name str
 			r["headers"] = im.headers(s.Text(), where)
 		}
 	}
-	if cr := kid(call, "credentials"); cr != nil {
-		user, pass := im.expand(text(cr, "username"), where), im.expand(text(cr, "password"), where)
-		authType := text(cr, "authType")
-		if pt := text(cr, "wssPasswordType"); pt != "" && user != "" {
-			sec := r["security"].(map[string]any)
-			sec["usernameToken"], sec["username"], sec["password"] = true, user, pass
-			if strings.Contains(pt, "Digest") {
-				sec["passwordType"], sec["nonce"], sec["created"] = "digest", true, true
-			}
-		} else if user != "" || authType == "SPNEGO/Kerberos" {
-			a := map[string]any{"type": "basic", "username": user, "password": pass}
-			switch authType {
-			case "NTLM":
-				a["type"] = "ntlm"
-				if d := im.expand(text(cr, "domain"), where); d != "" {
-					a["domain"] = d
-				}
-			case "SPNEGO/Kerberos":
-				a["type"], a["domain"] = "kerberos", im.expand(text(cr, "domain"), where)
-				im.warnf("%s: Kerberos requires username, password and local krb5.conf (KRB5_CONFIG)", where)
-			}
-			r["auth"] = a
-		}
-	}
+	im.login(r, im.loginOf(call, ep), where)
 	if wsa := kid(call, "wsaConfig"); wsa != nil && attr(call, "useWsAddressing") == "true" {
 		sec := r["security"].(map[string]any)
 		set := func(k, v string) {
@@ -486,6 +409,77 @@ func (im *importer) request(call *etree.Element, in *iface, op, action, name str
 		im.warnf("%s has attachments: add the files again on its Attachments tab", where)
 	}
 	return r
+}
+
+// login is what SoapUI logs in with: over HTTP, or with a WS-Security UsernameToken when it has a password type.
+type login struct{ user, pass, domain, wssType, ttl, authType string }
+
+// loginOf reads the login of a request, and that of its endpoint (the Service Endpoints tab in SoapUI).
+func (im *importer) loginOf(call *etree.Element, endpoint string) login {
+	first := func(vals ...string) string {
+		for _, v := range vals {
+			if v != "" {
+				return v
+			}
+		}
+		return ""
+	}
+	cr := kid(call, "credentials")
+	l := login{user: text(cr, "username"), pass: text(cr, "password"), domain: text(cr, "domain"), authType: text(cr, "authType"),
+		wssType: first(attr(call, "wssPasswordType"), text(cr, "wssPasswordType"))}
+	if l.wssType == "None" {
+		l.wssType = ""
+	}
+	for _, s := range kids(kid(call, "settings"), "setting") {
+		if strings.HasSuffix(attr(s, "id"), "@wss-time-to-live") {
+			l.ttl = strings.TrimSpace(s.Text())
+		}
+	}
+	ep := im.logins[strings.ToLower(endpoint)]
+	if ep == nil {
+		return l
+	}
+	of := login{user: attr(ep, "username"), pass: attr(ep, "password"), domain: attr(ep, "domain"), wssType: attr(ep, "wssType"), ttl: attr(ep, "wssTimeToLive"), authType: l.authType}
+	if of.wssType == "None" {
+		of.wssType = ""
+	}
+	switch attr(ep, "mode") {
+	case "COPY":
+		return of
+	case "OVERRIDE":
+		return login{user: first(of.user, l.user), pass: first(of.pass, l.pass), domain: first(of.domain, l.domain), wssType: first(of.wssType, l.wssType), ttl: first(of.ttl, l.ttl), authType: l.authType}
+	}
+	return login{user: first(l.user, of.user), pass: first(l.pass, of.pass), domain: first(l.domain, of.domain), wssType: first(l.wssType, of.wssType), ttl: first(l.ttl, of.ttl), authType: l.authType}
+}
+
+func (im *importer) login(r map[string]any, l login, where string) {
+	sec := r["security"].(map[string]any)
+	if n, err := strconv.Atoi(l.ttl); err == nil && n > 0 {
+		sec["timestamp"], sec["ttlSeconds"] = true, n
+	}
+	user, pass := im.expand(l.user, where), im.expand(l.pass, where)
+	switch {
+	case l.wssType != "" && user != "":
+		sec["usernameToken"], sec["username"], sec["password"], sec["nonce"], sec["created"] = true, user, pass, true, true
+		if strings.Contains(l.wssType, "Digest") {
+			sec["passwordType"] = "digest"
+		}
+	case strings.HasPrefix(l.authType, "OAuth"):
+		im.warnf("%s logs in with %s, which SoapDeck does not have: add an Authorization header", where, l.authType)
+	case user != "" || l.authType == "SPNEGO/Kerberos":
+		a := map[string]any{"type": "basic", "username": user, "password": pass}
+		switch l.authType {
+		case "NTLM":
+			a["type"] = "ntlm"
+			if d := im.expand(l.domain, where); d != "" {
+				a["domain"] = d
+			}
+		case "SPNEGO/Kerberos":
+			a["type"], a["domain"] = "kerberos", im.expand(l.domain, where)
+			im.warnf("%s: Kerberos requires username, password and local krb5.conf (KRB5_CONFIG)", where)
+		}
+		r["auth"] = a
+	}
 }
 
 // headers parses SoapUI's request-headers setting (an escaped xml-fragment of entries).
@@ -524,8 +518,9 @@ func (im *importer) assertions(req *etree.Element, where string) []any {
 				im.warnf("%s: Schema Compliance against a custom definition (%s) checks the project's WSDL instead", where, d)
 			}
 			add("schema", "")
-		case "WS-Addressing Response Assertion":
-			add("wsa", text(cfg, "action"))
+		case "WS-A Response Assertion":
+			im.addressingCheck(cfg, where)
+			add("wsa", "")
 		case "XQuery Match", "XQuery Match Assertion":
 			path := text(cfg, "path")
 			if path == "" {
@@ -589,6 +584,20 @@ func (im *importer) assertions(req *etree.Element, where string) []any {
 	return out
 }
 
+// addressingCheck says where SoapUI's check of the reply's WS-Addressing headers differs from SoapDeck's, which wants an
+// action and the right RelatesTo. ("asert" is how SoapUI writes it.)
+func (im *importer) addressingCheck(cfg *etree.Element, where string) {
+	if text(cfg, "asertWsaAction") != "false" {
+		im.warnf("%s: the WS-Addressing check accepts any reply action (SoapUI took the expected one from the WSDL): enter it to check it", where)
+	}
+	if text(cfg, "asertWsaTo") == "true" {
+		im.warnf("%s: the WS-Addressing check does not look at wsa:To", where)
+	}
+	if text(cfg, "assertReplyToRefParams") == "true" || text(cfg, "assertFaultToRefParams") == "true" {
+		im.warnf("%s: the WS-Addressing check does not look at reference parameters", where)
+	}
+}
+
 func (im *importer) testCase(tc *etree.Element, byIface map[string]*group) (map[string]any, *group) {
 	c := map[string]any{"id": newID(), "name": attr(tc, "name"), "disabled": attr(tc, "disabled") == "true",
 		"continueOnFail": attr(tc, "failOnError") == "false", "data": "", "steps": []any{}, "keepSession": attr(tc, "keepSession") == "true", "discardOk": attr(tc, "discardOkResults") == "true"}
@@ -601,10 +610,16 @@ func (im *importer) testCase(tc *etree.Element, byIface map[string]*group) (map[
 			c[key] = groovyComment(code, "this Groovy "+map[string]string{"setupScript": "setup", "teardownScript": "teardown"}[key]+" script") + "log('TODO: port the SoapUI " + map[string]string{"setupScript": "setup", "teardownScript": "teardown"}[key] + " script');\n"
 		}
 	}
+	for _, lt := range kids(tc, "loadTest") {
+		im.warnf("load test %q of test case %q is not imported: use the request's Load test tab", attr(lt, "name"), attr(tc, "name"))
+	}
+	for _, st := range kids(tc, "securityTest") {
+		im.warnf("security test %q of test case %q is not imported: SoapDeck has no security scans", attr(st, "name"), attr(tc, "name"))
+	}
 	var transfers []*etree.Element
 	var g *group
 	byName := map[string]map[string]any{}
-	if props := properties(tc); len(props) > 0 {
+	if props := im.properties(tc, fmt.Sprintf("test case %q", attr(tc, "name"))); len(props) > 0 {
 		c["steps"] = append(c["steps"].([]any), map[string]any{"id": newID(), "name": "Test case properties", "type": "set", "set": props})
 	}
 	for _, st := range kids(tc, "testStep") {
@@ -632,7 +647,7 @@ func (im *importer) testCase(tc *etree.Element, byIface map[string]*group) (map[
 			ms, _ := strconv.Atoi(text(cfg, "delay"))
 			step["type"], step["delayMs"] = "delay", ms
 		case "properties":
-			step["type"], step["set"] = "set", properties(cfg)
+			step["type"], step["set"] = "set", im.properties(cfg, where)
 		case "goto", "conditionalgoto":
 			branches := []any{}
 			for _, cond := range kids(cfg, "condition") {
@@ -655,7 +670,7 @@ func (im *importer) testCase(tc *etree.Element, byIface map[string]*group) (map[
 			if id == "" {
 				id = attr(cfg, "targetTestCase")
 			}
-			step["type"], step["caseId"], step["set"] = "call", id, properties(cfg)
+			step["type"], step["caseId"], step["set"] = "call", id, im.properties(cfg, where)
 			if returns := kid(cfg, "returnProperties"); returns != nil && len(returns.ChildElements()) > 0 {
 				im.warnf("%s: called cases use local variables; return properties are not copied", where)
 			}
