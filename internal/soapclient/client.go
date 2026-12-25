@@ -146,17 +146,20 @@ type redirectError string
 func (e redirectError) Error() string { return string(e) }
 
 // sameHost follows a redirect only on the host the user chose. On another one, the message, its login and headers such
-// as X-API-Key would go to whatever the server names; from https to http they would be readable on the way.
+// as X-API-Key would go to whatever the server names; from https to http they would be readable on the way. It also stops
+// where the message would be dropped, because the answer would look like one of the service.
 func sameHost(req *http.Request, via []*http.Request) error {
 	from, to := via[0].URL, req.URL
 	reason := ""
 	switch {
 	case !strings.EqualFold(from.Hostname(), to.Hostname()):
-		reason = "another host"
+		reason = "That is another host, so"
 	case via[len(via)-1].URL.Scheme == "https" && to.Scheme != "https":
-		reason = "an unencrypted address"
+		reason = "That is an unencrypted address, so"
 	case len(via) >= 10:
 		return fmt.Errorf("stopped after 10 redirects")
+	case via[0].Method == http.MethodPost && req.Method != http.MethodPost: // 301, 302 and 303
+		reason = "Clients follow this kind of redirect without the message, so"
 	default:
 		return nil
 	}
@@ -165,7 +168,7 @@ func sameHost(req *http.Request, via []*http.Request) error {
 		code = req.Response.StatusCode
 	}
 	target := url.URL{Scheme: to.Scheme, Host: to.Host, Path: to.Path} // without a login or a session in the query
-	return redirectError(fmt.Sprintf("the server answered with a redirect (HTTP %d) to %s: %s. SoapDeck did not send your message there. If the address is right, use it as the endpoint", code, reason, target.String()))
+	return redirectError(fmt.Sprintf("the server answered with a redirect (HTTP %d) to %s. %s SoapDeck did not send your message there. If the address is right, use it as the endpoint", code, target.String(), reason))
 }
 
 func Send(ctx context.Context, r Request) (*Response, error) {

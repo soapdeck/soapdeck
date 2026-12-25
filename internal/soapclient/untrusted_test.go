@@ -214,7 +214,11 @@ func TestRedirectDoesNotReachAnotherHost(t *testing.T) {
 				if strings.Contains(strings.Join(got, "\n"), "localhost/") {
 					t.Errorf("%s %d, auth %q: the other host was asked: %q", path, code, auth, got)
 				}
-				if err == nil || !strings.Contains(err.Error(), "redirect") || !strings.Contains(err.Error(), other+"/target") || strings.Contains(err.Error(), "s3cret") {
+				target := other + "/target"
+				if path == "/twice" && code < 307 { // stops at the first redirect, which would drop the message
+					target = srv.URL + "/other"
+				}
+				if err == nil || !strings.Contains(err.Error(), "redirect") || !strings.Contains(err.Error(), target) || strings.Contains(err.Error(), "s3cret") {
 					t.Errorf("%s %d, auth %q: error %v", path, code, auth, err)
 				}
 			}
