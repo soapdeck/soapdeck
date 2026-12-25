@@ -14,7 +14,9 @@ import (
 	"fmt"
 	"hash"
 	"io"
+	"net"
 	"net/http"
+	"net/http/httptrace"
 	"strings"
 	"time"
 	"unicode/utf16"
@@ -45,28 +47,12 @@ func doAuth(client *http.Client, req *http.Request, payload []byte, a Auth) (*ht
 		c.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 		return c.Do(req)
 	case "ntlm":
-		domain, user := splitDomain(a.Username, a.Domain)
-		resp, err := client.Do(again("NTLM " + base64.StdEncoding.EncodeToString(ntlmNegotiate())))
-		if err != nil || resp.StatusCode != http.StatusUnauthorized {
-			return resp, err
+		resp, moved, err := ntlmLogin(client, again, a, false)
+		if err == nil && moved && resp.StatusCode == http.StatusUnauthorized {
+			drain(resp)
+			resp, _, err = ntlmLogin(client, again, a, true)
 		}
-		chal := ""
-		if offers := challengesFor(resp, "NTLM"); len(offers) > 0 {
-			chal = offers[0]
-		}
-		drain(resp) // the handshake must continue on the same connection
-		if chal == "" {
-			return nil, errors.New("NTLM: the server answered 401 without an NTLM challenge (WWW-Authenticate: " + strings.Join(resp.Header.Values("WWW-Authenticate"), ", ") + ")")
-		}
-		raw, err := base64.StdEncoding.DecodeString(chal)
-		if err != nil {
-			return nil, fmt.Errorf("NTLM: bad challenge: %w", err)
-		}
-		msg, err := ntlmAuthenticate(raw, domain, user, a.Password)
-		if err != nil {
-			return nil, err
-		}
-		return client.Do(again("NTLM " + base64.StdEncoding.EncodeToString(msg)))
+		return resp, err
 	case "digest":
 		resp, err := client.Do(again(""))
 		if err != nil || resp.StatusCode != http.StatusUnauthorized {
@@ -94,6 +80,50 @@ func doAuth(client *http.Client, req *http.Request, payload []byte, a Auth) (*ht
 		return nil, first
 	}
 	return client.Do(req)
+}
+
+// ntlmLogin sends a message with an NTLM login, which has two halves that count only on the same connection. moved
+// says that the second one went out on another. That happens when the server closes the first, and also when it
+// answers before it has read a large message: net/http does not use such a connection again. With bare, the first half
+// goes without the message, so there is nothing left to read.
+func ntlmLogin(client *http.Client, again func(string) *http.Request, a Auth, bare bool) (resp *http.Response, moved bool, err error) {
+	var conn net.Conn
+	send := func(half []byte, empty bool) (*http.Response, error) {
+		r := again("NTLM " + base64.StdEncoding.EncodeToString(half))
+		if empty {
+			r.Body, r.GetBody, r.ContentLength = http.NoBody, nil, 0
+		}
+		return client.Do(r.WithContext(httptrace.WithClientTrace(r.Context(), &httptrace.ClientTrace{GotConn: func(i httptrace.GotConnInfo) { conn = i.Conn }})))
+	}
+	if resp, err = send(ntlmNegotiate(), bare); err != nil {
+		return nil, false, err
+	}
+	if resp.StatusCode != http.StatusUnauthorized {
+		if bare { // no login is needed after all, but the message has not been sent
+			drain(resp)
+			resp, err = client.Do(again(""))
+		}
+		return resp, false, err
+	}
+	first, chal := conn, ""
+	if offers := challengesFor(resp, "NTLM"); len(offers) > 0 {
+		chal = offers[0]
+	}
+	drain(resp) // the login must continue on the same connection
+	if chal == "" {
+		return nil, false, errors.New("NTLM: the server answered 401 without an NTLM challenge (WWW-Authenticate: " + strings.Join(resp.Header.Values("WWW-Authenticate"), ", ") + ")")
+	}
+	raw, err := base64.StdEncoding.DecodeString(chal)
+	if err != nil {
+		return nil, false, fmt.Errorf("NTLM: bad challenge: %w", err)
+	}
+	domain, user := splitDomain(a.Username, a.Domain)
+	msg, err := ntlmAuthenticate(raw, domain, user, a.Password)
+	if err != nil {
+		return nil, false, err
+	}
+	resp, err = send(msg, false)
+	return resp, conn != first, err
 }
 
 func drain(r *http.Response) {
