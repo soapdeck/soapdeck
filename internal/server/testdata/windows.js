@@ -60,7 +60,7 @@
     const real = window.fetch;
     window.fetch = async (u, o) => {
       const r = await real(u, o);
-      if (o && o.method === 'PUT' && !puts++) throw new TypeError('connection lost'); // stored, but the page does not know
+      if (o && /^P(UT|ATCH)$/.test(o.method) && !puts++) throw new TypeError('connection lost'); // stored, but the page does not know
       return r;
     };
     try {
@@ -74,6 +74,64 @@
     assert(before !== after && req(w, 'r1').body === '<v5/>', 'stored: ' + req(w, 'r1').body);
     assert(w.projects[0].requests.filter(r => /other window/.test(r.name)).length === 1, 'a copy was made without a conflict');
     await settled();
+  });
+
+  step('a save sends only what changed, and stores the same as a save of everything', async () => {
+    const real = window.fetch, sent = [];
+    window.fetch = (u, o) => { if (/api.workspace$/.test(u) && o && o.body) sent.push([o.method, o.body.length]); return real(u, o); };
+    try {
+      const big = { id: 'big', name: 'Big', raw: true, requests: [], suites: [{ id: 'bs', name: 'S', cases: [] }] };
+      for (let i = 0; i < 40; i++) big.requests.push({ id: 'b' + i, name: 'R' + i, body: 'x'.repeat(5000) });
+      ws.projects.push(big); await settled(); sent.length = 0;
+      big.requests[7].name = 'renamed'; await settled();
+      assert(sent.length === 1 && sent[0][0] === 'PATCH' && sent[0][1] < 9000, 'sent ' + JSON.stringify(sent));
+      let seed = 7; const rnd = n => (seed = seed * 16807 % 2147483647) % n; // the same changes in every run
+      const pick = l => l[rnd(l.length)];
+      const changes = [
+        () => { const p = pick(ws.projects); if (p.requests.length) pick(p.requests).body = 'b' + rnd(1e6); },
+        () => { pick(ws.projects).requests.splice(rnd(3), 0, { id: uid(), name: 'new "\u2028' + rnd(1e6), body: 'ž' }); },
+        () => { const p = pick(ws.projects); p.requests.splice(rnd(p.requests.length + 1), 1); },
+        () => { const p = pick(ws.projects); p.requests.reverse(); },
+        () => { pick(ws.projects).name = 'P' + rnd(1e6); },
+        () => { ws.projects.reverse(); },
+        () => { ws.projects.push({ id: uid(), name: 'N', raw: true, requests: [{ id: uid(), name: 'x', body: '' }] }); },
+        () => { if (ws.projects.length > 2) ws.projects.splice(rnd(ws.projects.length), 1); },
+        () => { ws.envs[0].vars['v' + rnd(5)] = String(rnd(1e6)); },
+        () => { const a = pick(ws.projects), b = pick(ws.projects); if (a !== b && a.requests.length) b.requests.push(a.requests.pop()); },
+      ];
+      const sorted = v => JSON.stringify(v, (k, x) => x && typeof x === 'object' && !Array.isArray(x) ? Object.fromEntries(Object.entries(x).sort(([a], [b]) => a < b ? -1 : 1)) : x);
+      for (let i = 0; i < 60; i++) {
+        for (let n = rnd(4); n >= 0; n--) pick(changes)();
+        const want = sorted(ws);
+        if (i % 7 === 3) { // the answer to a save gets lost, and what it changed is changed back
+          const again = window.fetch; window.fetch = async (u, o) => { const r = await again(u, o); if (o && o.body) throw new TypeError('lost'); return r; };
+          const p = ws.projects[0], name = p.name; p.name = 'for a moment'; await flushSave().catch(() => { }); p.name = name; window.fetch = again;
+        }
+        await flushSave();
+        const got = sorted((await stored())[0]);
+        assert(got === want, `round ${i}: stored ${got.length} characters instead of ${want.length}`);
+      }
+      assert(sent.every(([m]) => m === 'PATCH'), 'something was saved as a whole');
+      ws.projects[0].requests.push({ id: 'twice', body: 'a' }, { id: 'twice', body: 'b' }); // cannot be told apart
+      await flushSave().catch(() => { }); assert(sent.at(-1)[0] === 'PUT', 'ids that are not unique');
+      ws.projects[0].requests = ws.projects[0].requests.filter(r => r.id !== 'twice'); await settled();
+    } finally { window.fetch = real; }
+  });
+
+  step('an edit right before the window closes is kept, also in a large project', async () => {
+    const p = { id: 'large', name: 'Large', raw: true, requests: [{ id: 'l1', name: 'A', body: 'x'.repeat(200000) }, { id: 'l2', name: 'B', body: 'b' }] };
+    ws.projects.push(p); await settled();
+    p.requests[1].body = 'last words'; save(); flushPending();
+    await until(async () => req((await stored())[0], 'l2').body === 'last words', 'the edit to be stored');
+    await settled(); // the page lives on: no conflict with its own save
+    assert(!(await stored())[0].projects.some(x => x.requests.some(r => /other window/.test(r.name))), 'a copy was made');
+    // a change that is too long for a page that closes: the user is asked to stay until it is saved
+    const closing = () => { const e = new Event('beforeunload', { cancelable: true }); dispatchEvent(e); return e.defaultPrevented; };
+    assert(!closing(), 'asked although everything is saved');
+    p.requests[1].body = 'more'; save(); assert(!closing(), 'asked for a short change');
+    p.requests[0].body = 'ž'.repeat(40000); save(); assert(closing(), 'not asked');
+    await until(async () => req((await stored())[0], 'l1').body === p.requests[0].body, 'the long change to be stored');
+    await settled(); assert(!closing(), 'asked again');
   });
 
   step('merging', async () => {

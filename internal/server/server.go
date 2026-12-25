@@ -220,7 +220,45 @@ func (s *Server) workspace(w http.ResponseWriter, r *http.Request) {
 			jsonErr(w, 500, err.Error())
 			return
 		}
-		s.syncLinked(b)
+		s.syncLinked(b, nil)
+		jsonOut(w, map[string]bool{"ok": true})
+	case http.MethodPatch: // only what changed: a large workspace takes seconds to store
+		var in store.Changes
+		b, err := io.ReadAll(io.LimitReader(r.Body, 64<<20))
+		if err != nil || json.Unmarshal(b, &in) != nil {
+			jsonErr(w, 400, "invalid JSON")
+			return
+		}
+		s.saveMu.Lock()
+		defer s.saveMu.Unlock()
+		relink, all, err := s.DB.SaveChanges(in, matches(r.Header.Values("If-Match")), r.Header.Get(revHeader))
+		switch {
+		case errors.Is(err, store.ErrOutdated):
+			jsonErr(w, 409, err.Error())
+			return
+		case errors.Is(err, store.ErrChanges):
+			jsonErr(w, 400, err.Error())
+			return
+		case err != nil:
+			jsonErr(w, 500, err.Error())
+			return
+		}
+		s.links.mu.Lock()
+		for id := range s.links.errs { // try again
+			relink = append(relink, id)
+		}
+		s.links.mu.Unlock()
+		if all || len(relink) > 0 {
+			stored, err := s.DB.Workspace()
+			if err != nil {
+				jsonErr(w, 500, err.Error())
+				return
+			}
+			if all {
+				relink = nil
+			}
+			s.syncLinked(stored, relink)
+		}
 		jsonOut(w, map[string]bool{"ok": true})
 	default:
 		jsonErr(w, 405, "method not allowed")

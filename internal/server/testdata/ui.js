@@ -13,7 +13,7 @@ window.UI = (() => {
   async function until(fn, what, ms = 8000) {
     const t0 = Date.now();
     for (;;) {
-      let v; try { v = fn(); } catch { v = null; }
+      let v; try { v = await fn(); } catch { v = null; }
       if (v) return v;
       if (Date.now() - t0 > ms) throw new Error('timed out waiting for ' + what);
       await sleep(50);
