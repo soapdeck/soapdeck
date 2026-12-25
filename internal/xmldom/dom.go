@@ -18,8 +18,11 @@ type Node struct {
 	Children     []*Node
 	Text         string
 	Parent       *Node
+
+	text []byte // collects Text while parsing
 }
 
+// Parse reads XML text that is in UTF-8, whatever encoding its declaration names. For files, see ParseBytes.
 func Parse(r io.Reader) (*Node, error) {
 	d := xml.NewDecoder(r)
 	d.Strict = false
@@ -60,19 +63,25 @@ func Parse(r io.Reader) (*Node, error) {
 			cur = n
 		case xml.EndElement:
 			if cur != nil {
+				cur.close()
 				cur = cur.Parent
 			}
 		case xml.CharData:
 			if cur != nil {
-				cur.Text += string(t)
+				cur.text = append(cur.text, t...)
 			}
 		}
+	}
+	for ; cur != nil; cur = cur.Parent { // elements left open
+		cur.close()
 	}
 	if root == nil {
 		return nil, io.ErrUnexpectedEOF
 	}
 	return root, nil
 }
+
+func (n *Node) close() { n.Text, n.text = string(n.text), nil }
 
 // Attr returns the value of an un-namespaced attribute.
 func (n *Node) Attr(local string) string {

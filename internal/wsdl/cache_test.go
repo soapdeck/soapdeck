@@ -7,6 +7,8 @@ import (
 	"os"
 	"strings"
 	"testing"
+
+	"golang.org/x/text/encoding/unicode"
 )
 
 func TestOfflineImports(t *testing.T) {
@@ -19,7 +21,9 @@ func TestOfflineImports(t *testing.T) {
 			w.Write([]byte(strings.Replace(string(root), "common.xsd", "schemas/person?xsd=1", 1)))
 			return
 		}
-		http.ServeFile(w, r, "../../testdata/common.xsd")
+		xsd, _ := os.ReadFile("../../testdata/common.xsd") // in another encoding
+		xsd, _ = unicode.UTF16(unicode.LittleEndian, unicode.UseBOM).NewEncoder().Bytes(xsd)
+		w.Write(xsd)
 	}))
 	path, err := Snapshot(context.Background(), srv.URL+"/calc", t.TempDir(), srv.Client())
 	srv.Close()

@@ -3,7 +3,6 @@
 package wsdl
 
 import (
-	"bytes"
 	"fmt"
 	"io"
 	"net/http"
@@ -175,7 +174,7 @@ func (l *loader) loadDoc(loc string, isRoot bool) error {
 	if err != nil {
 		return fmt.Errorf("load %s: %w", loc, err)
 	}
-	root, err := xmldom.Parse(bytes.NewReader(data))
+	root, err := xmldom.ParseBytes(data)
 	if err != nil {
 		return fmt.Errorf("parse %s: %w", loc, err)
 	}
@@ -330,7 +329,7 @@ func (l *loader) loadSchemaDoc(loc, tnsOverride string) {
 		l.warn("schema %s: %v", loc, err)
 		return
 	}
-	root, err := xmldom.Parse(bytes.NewReader(data))
+	root, err := xmldom.ParseBytes(data)
 	if err != nil {
 		l.warn("schema %s: %v", loc, err)
 		return

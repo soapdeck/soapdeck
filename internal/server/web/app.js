@@ -1761,7 +1761,8 @@ async function uploadWsdlFiles(files, c) {
     // which file is the WSDL? look at the start of each document for a definitions/description root
     const mains = [];
     for (let i = 0; i < list.length; i++) {
-      const head = await list[i].slice(0, 6000).text();
+      const start = new Uint8Array(await list[i].slice(0, 12000).arrayBuffer());
+      const head = new TextDecoder(start[0] === 0xff || start[1] === 0 ? 'utf-16le' : start[0] === 0xfe || start[0] === 0 ? 'utf-16be' : 'utf-8').decode(start); // the names searched for are ASCII
       if (/<([\w.-]+:)?(definitions|description)[\s>]/.test(head.replace(/<\?xml[^>]*\?>|<!--[\s\S]*?-->/g, ''))) mains.push(i);
     }
     const r = await api('upload', { body: { files: payload.map(({ name, base64 }) => ({ name, base64 })) } });

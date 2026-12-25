@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"golang.org/x/text/encoding/charmap"
 )
 
 func sample(t *testing.T) (map[string]any, []map[string]any) {
@@ -108,6 +110,14 @@ func TestBundleEmbedsLocalWSDL(t *testing.T) {
 	b, err := Parse(m.Bundle())
 	if err != nil || b.Files["wsdl/calc.wsdl"] == "" {
 		t.Fatalf("bundle parse: %v", err)
+	}
+	// a copy is JSON text, so a file in another encoding is converted and says so
+	b1252, _ := charmap.Windows1252.NewEncoder().Bytes([]byte(`<?xml version="1.0" encoding="windows-1252"?><definitions name="Größe"/>`))
+	old := filepath.Join(t.TempDir(), "old.wsdl")
+	os.WriteFile(old, b1252, 0o600)
+	mo := Build(map[string]any{"id": "o", "name": "Old", "source": old, "requests": []any{}}, nil)
+	if w := mo.EmbedLocalWSDL(nil); len(w) != 0 || mo.Files["wsdl/old.wsdl"] != `<?xml version="1.0" encoding="UTF-8"?><definitions name="Größe"/>` {
+		t.Fatalf("embed windows-1252: %v %q", w, mo.Files["wsdl/old.wsdl"])
 	}
 	// a folder gets real files and resolves the source to them
 	dir := t.TempDir()

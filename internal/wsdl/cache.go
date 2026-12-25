@@ -10,6 +10,8 @@ import (
 	"strings"
 
 	"github.com/beevik/etree"
+
+	"github.com/soapdeck/soapdeck/internal/xmldom"
 )
 
 // Snapshot copies the complete import graph into an independent directory.
@@ -63,6 +65,9 @@ func Snapshot(ctx context.Context, source, dir string, client *http.Client) (str
 		remaining -= int64(len(data))
 		if remaining < 0 {
 			return "", fmt.Errorf("definition exceeds 64 MiB")
+		}
+		if data, err = xmldom.UTF8(data); err != nil {
+			return "", fmt.Errorf("fetch %s: %w", req.URL.Redacted(), err)
 		}
 		doc := etree.NewDocument()
 		if err := doc.ReadFromBytes(data); err != nil {

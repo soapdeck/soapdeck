@@ -22,6 +22,7 @@ import (
 
 	"github.com/soapdeck/soapdeck/internal/localfile"
 	"github.com/soapdeck/soapdeck/internal/secrets"
+	"github.com/soapdeck/soapdeck/internal/xmldom"
 )
 
 const (
@@ -293,6 +294,10 @@ func (m *Manifest) EmbedLocalWSDL(docs []string) (warnings []string) {
 		b, err := localfile.Read(d) // again without links: the file may have changed since it was loaded
 		if err != nil {
 			warnings = append(warnings, "not copied: "+err.Error())
+			continue
+		}
+		if b, err = xmldom.UTF8(b); err != nil { // the copy is JSON text
+			warnings = append(warnings, "not copied: "+d+": "+err.Error())
 			continue
 		}
 		m.Files["wsdl/"+filepath.ToSlash(rel)] = string(b)
