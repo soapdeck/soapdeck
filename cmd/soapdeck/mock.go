@@ -28,7 +28,7 @@ func runMock(args []string) int {
 	path := fs.String("path", "", "URL path (default: the project's, else /)")
 	quiet := fs.Bool("q", false, "do not print each request")
 	if err := parseArgs(fs, args); err != nil {
-		fmt.Fprintln(os.Stderr, "error:", err)
+		fmt.Fprintln(stderr, "error:", err)
 		return 2
 	}
 
@@ -42,24 +42,24 @@ func runMock(args []string) int {
 	}
 	ws, err := loadWorkspace(wp)
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "error:", err)
+		fmt.Fprintln(stderr, "error:", err)
 		return 2
 	}
 	p := pickProject(ws, *project)
 	if p == nil {
-		fmt.Fprintln(os.Stderr, "error: choose a project with -project; available:", names(ws))
+		fmt.Fprintln(stderr, "error: choose a project with -project; available:", names(ws))
 		return 2
 	}
 	if err := checkEnv(ws, *envName); err != nil {
-		fmt.Fprintln(os.Stderr, "error:", err)
+		fmt.Fprintln(stderr, "error:", err)
 		return 2
 	}
 	if p.Source == "" {
-		fmt.Fprintf(os.Stderr, "error: project %q has no WSDL, so there is nothing to mock\n", p.Name)
+		fmt.Fprintf(stderr, "error: project %q has no WSDL, so there is nothing to mock\n", p.Name)
 		return 2
 	}
 	if p.SourceReview {
-		fmt.Fprintln(os.Stderr, "error:", suite.ErrSourceReview)
+		fmt.Fprintln(stderr, "error:", suite.ErrSourceReview)
 		return 2
 	}
 	vars := map[string]string{}
@@ -68,12 +68,12 @@ func runMock(args []string) int {
 	}
 	d, err := wsdl.Load(suite.Substitute(p.Source, vars), nil)
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "error: load WSDL:", err)
+		fmt.Fprintln(stderr, "error: load WSDL:", err)
 		return 1
 	}
 	cfg, err := mock.FromProject(p.ID, p.Mock, d)
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "error:", err)
+		fmt.Fprintln(stderr, "error:", err)
 		return 2
 	}
 	if *bind != "" {
@@ -88,13 +88,13 @@ func runMock(args []string) int {
 	mg := mock.NewManager()
 	st, err := mg.Start(cfg)
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "error: start mock:", err)
+		fmt.Fprintln(stderr, "error: start mock:", err)
 		return 1
 	}
 	defer mg.StopAll()
-	fmt.Printf("Mock of %q listening on %s (%d operations). Ctrl+C stops it.\n", p.Name, st.URL, len(cfg.Routes))
+	fmt.Fprintf(stdout, "Mock of %q listening on %s (%d operations). Ctrl+C stops it.\n", p.Name, st.URL, len(cfg.Routes))
 	for _, rt := range cfg.Routes {
-		fmt.Printf("  %-40s %d response(s), %s\n", rt.OpKey, len(rt.Responses), map[bool]string{true: "round-robin", false: "first match"}[rt.Dispatch == "sequence"])
+		fmt.Fprintf(stdout, "  %-40s %d response(s), %s\n", rt.OpKey, len(rt.Responses), map[bool]string{true: "round-robin", false: "first match"}[rt.Dispatch == "sequence"])
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -103,7 +103,7 @@ func runMock(args []string) int {
 	for {
 		select {
 		case <-ctx.Done():
-			fmt.Println("stopped")
+			fmt.Fprintln(stdout, "stopped")
 			return 0
 		case <-tick.C:
 			for _, e := range mg.Log(cfg.ID, true) {
@@ -112,7 +112,7 @@ func runMock(args []string) int {
 					if op == "" {
 						op = "(no matching operation)"
 					}
-					fmt.Printf("%s %s %s → %d %s (%d ms)\n", e.Time, e.Remote, op, e.Status, e.Response, e.DurationMs)
+					fmt.Fprintf(stdout, "%s %s %s → %d %s (%d ms)\n", e.Time, e.Remote, op, e.Status, e.Response, e.DurationMs)
 				}
 			}
 		}

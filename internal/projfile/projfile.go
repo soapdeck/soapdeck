@@ -20,6 +20,7 @@ import (
 
 	"github.com/soapdeck/soapdeck/internal/localfile"
 	"github.com/soapdeck/soapdeck/internal/secrets"
+	"github.com/soapdeck/soapdeck/internal/wsdl"
 	"github.com/soapdeck/soapdeck/internal/xmldom"
 )
 
@@ -573,6 +574,13 @@ func WorkspaceJSON(p string) ([]byte, error) {
 	m, err := Read(p)
 	if err != nil {
 		return nil, err
+	}
+	if src := path.Clean(filepath.ToSlash(str(m.Project, "source"))); m.Files[src] != "" { // a bundle: its WSDL files are inside it
+		abs, err := filepath.Abs(p)
+		if err != nil {
+			return nil, err
+		}
+		m.Project["source"] = wsdl.AddBundle(abs, m.Files) + src
 	}
 	profiles := m.Profiles
 	if profiles == nil {

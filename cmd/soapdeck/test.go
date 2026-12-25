@@ -9,6 +9,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"strings"
+	"syscall"
 
 	"github.com/soapdeck/soapdeck/internal/projfile"
 	"github.com/soapdeck/soapdeck/internal/suite"
@@ -33,7 +34,7 @@ func runTests(args []string) int {
 	var vars multiFlag
 	fs.Var(&vars, "var", "variable override name=value (repeatable)")
 	if err := parseArgs(fs, args); err != nil {
-		fmt.Fprintln(os.Stderr, "error:", err)
+		fmt.Fprintln(stderr, "error:", err)
 		return 2
 	}
 
@@ -47,16 +48,16 @@ func runTests(args []string) int {
 	}
 	ws, err := loadWorkspace(path)
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "error:", err)
+		fmt.Fprintln(stderr, "error:", err)
 		return 2
 	}
 	p := pickProject(ws, *project)
 	if p == nil {
-		fmt.Fprintln(os.Stderr, "error: project not found; available:", names(ws))
+		fmt.Fprintln(stderr, "error: project not found; available:", names(ws))
 		return 2
 	}
 	if err := checkEnv(ws, *envName); err != nil {
-		fmt.Fprintln(os.Stderr, "error:", err)
+		fmt.Fprintln(stderr, "error:", err)
 		return 2
 	}
 	var su *suite.Suite
@@ -70,22 +71,22 @@ func runTests(args []string) int {
 		for _, s := range p.Suites {
 			n = append(n, s.Name)
 		}
-		fmt.Fprintf(os.Stderr, "error: choose a test suite with -suite; available in %q: %s\n", p.Name, strings.Join(n, ", "))
+		fmt.Fprintf(stderr, "error: choose a test suite with -suite; available in %q: %s\n", p.Name, strings.Join(n, ", "))
 		return 2
 	}
 	vmap := map[string]string{}
 	for _, v := range vars {
 		k, val, ok := strings.Cut(v, "=")
 		if !ok {
-			fmt.Fprintln(os.Stderr, "error: -var needs name=value:", v)
+			fmt.Fprintln(stderr, "error: -var needs name=value:", v)
 			return 2
 		}
 		vmap[k] = val
 	}
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	fmt.Printf("Suite %q (project %q)\n", su.Name, p.Name)
+	fmt.Fprintf(stdout, "Suite %q (project %q)\n", su.Name, p.Name)
 	res, err := suite.Run(ctx, ws, p.ID, su.ID, suite.Options{EnvID: *envName, Vars: vmap, CaseID: *caseName, Emit: func(ev suite.Event) {
 		switch ev.Type {
 		case "caseStart":
@@ -93,17 +94,17 @@ func runTests(args []string) int {
 			if ev.Iteration > 0 {
 				title += fmt.Sprintf(" [row %d]", ev.Iteration)
 			}
-			fmt.Println("\n▸ " + title)
+			fmt.Fprintln(stdout, "\n▸ "+title)
 		case "step":
 			s := ev.Step
 			icon := map[string]string{"pass": "✔", "fail": "✘", "error": "!", "skipped": "-"}[s.Status]
-			fmt.Printf("  %s %-40s %5d ms", icon, s.Name, s.DurationMs)
+			fmt.Fprintf(stdout, "  %s %-40s %5d ms", icon, s.Name, s.DurationMs)
 			if s.HTTPStatus > 0 {
-				fmt.Printf("  HTTP %d", s.HTTPStatus)
+				fmt.Fprintf(stdout, "  HTTP %d", s.HTTPStatus)
 			}
-			fmt.Println()
+			fmt.Fprintln(stdout)
 			if s.Error != "" {
-				fmt.Println("      error:", s.Error)
+				fmt.Fprintln(stdout, "      error:", s.Error)
 			}
 			for _, a := range s.Assertions {
 				if !a.Pass || *verbose {
@@ -111,31 +112,35 @@ func runTests(args []string) int {
 					if !a.Pass {
 						mark = "✘"
 					}
-					fmt.Printf("      %s %s — %s\n", mark, a.Label(), a.Message)
+					fmt.Fprintf(stdout, "      %s %s — %s\n", mark, a.Label(), a.Message)
 				}
 			}
 			for _, l := range s.Log { // log() output of script steps and setup/teardown scripts
-				fmt.Println("      │ " + l)
+				fmt.Fprintln(stdout, "      │ "+l)
 			}
 		}
 	}})
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "error:", err)
+		fmt.Fprintln(stderr, "error:", err)
 		return 2
 	}
-	fmt.Printf("\n%d steps: %d passed, %d failed, %d errors, %d skipped in %.2fs\n", res.Steps, res.Passed, res.Failed, res.Errors, res.Skipped, float64(res.DurationMs)/1000)
+	fmt.Fprintf(stdout, "\n%d steps: %d passed, %d failed, %d errors, %d skipped in %.2fs\n", res.Steps, res.Passed, res.Failed, res.Errors, res.Skipped, float64(res.DurationMs)/1000)
 	if *junit != "" {
 		if err := os.WriteFile(*junit, []byte(suite.JUnit(res)), 0o644); err != nil {
-			fmt.Fprintln(os.Stderr, "error:", err)
+			fmt.Fprintln(stderr, "error:", err)
 			return 2
 		}
 	}
 	if *jsonOut != "" {
 		b, _ := json.MarshalIndent(res, "", "  ")
 		if err := os.WriteFile(*jsonOut, b, 0o644); err != nil {
-			fmt.Fprintln(os.Stderr, "error:", err)
+			fmt.Fprintln(stderr, "error:", err)
 			return 2
 		}
+	}
+	if ctx.Err() != nil {
+		fmt.Fprintln(stderr, "error: stopped before the suite was done")
+		return 1
 	}
 	if !res.OK() {
 		return 1

@@ -3,7 +3,6 @@ package main
 import (
 	"flag"
 	"fmt"
-	"os"
 	"strconv"
 	"strings"
 
@@ -38,6 +37,6 @@ func loadWorkspace(path string) (*suite.Workspace, error) {
 
 func warnLostSecrets(n int) {
 	if n > 0 {
-		fmt.Fprintf(os.Stderr, "warning: %d of the saved secrets cannot be decrypted right now (is the keyring locked?) and will be sent empty\n", n)
+		fmt.Fprintf(stderr, "warning: %d of the saved secrets cannot be decrypted right now (is the keyring locked?) and will be sent empty\n", n)
 	}
 }
