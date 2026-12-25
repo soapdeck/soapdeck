@@ -33,8 +33,13 @@ jobs:
           fi
       - run: go vet ./...
       - run: go test ./...
+  # Apple silicon runners are the ones that are often missing, so the tests also run on an Intel Mac.
   test-macos:
-    runs-on: macos-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, macos-15-intel]
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v6
