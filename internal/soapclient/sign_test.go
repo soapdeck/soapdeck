@@ -110,11 +110,15 @@ func TestSignRSAAndECDSA(t *testing.T) {
 			certPEM, keyPEM, cert := selfCert(t, tc.key)
 			s := Security{Sign: true, SignBody: true, SignTimestamp: true, Addressing: true, SignAddressing: true, UsernameToken: true, Username: "u", Password: "p",
 				SignCertPEM: certPEM, SignKeyPEM: keyPEM, KeyRef: tc.keyRef, DigestAlg: tc.dig}
-			hdr, err := s.BuildHeaders("soapenv:", time.Now(), "urn:a", "http://h/x")
+			hdr, err := s.buildHeaders(` soapenv:mustUnderstand="1"`, time.Now(), "urn:a", "http://h/x")
 			if err != nil {
 				t.Fatal(err)
 			}
-			msg, err := SignEnvelope(InjectHeader(env, hdr), s, TLSConfig{})
+			secured, err := InjectHeader(env, hdr)
+			if err != nil {
+				t.Fatal(err)
+			}
+			msg, err := SignEnvelope(secured, s, TLSConfig{})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -127,9 +131,13 @@ func TestTamperingBreaksDigest(t *testing.T) {
 	rk, _ := rsa.GenerateKey(rand.Reader, 2048)
 	certPEM, keyPEM, _ := selfCert(t, rk)
 	s := Security{Sign: true, SignBody: true, SignCertPEM: certPEM, SignKeyPEM: keyPEM}
-	hdr, _ := s.BuildHeaders("soapenv:", time.Now(), "", "")
+	hdr, _ := s.buildHeaders(` soapenv:mustUnderstand="1"`, time.Now(), "", "")
 	env := `<soapenv:Envelope xmlns:soapenv="http://schemas.xmlsoap.org/soap/envelope/"><soapenv:Header/><soapenv:Body><n>5</n></soapenv:Body></soapenv:Envelope>`
-	msg, err := SignEnvelope(InjectHeader(env, hdr), s, TLSConfig{})
+	secured, err := InjectHeader(env, hdr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	msg, err := SignEnvelope(secured, s, TLSConfig{})
 	if err != nil {
 		t.Fatal(err)
 	}

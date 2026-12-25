@@ -7,7 +7,7 @@ import (
 )
 
 func TestWSAddressingOverrides(t *testing.T) {
-	def, err := Security{Addressing: true}.BuildHeaders("soapenv:", time.Now(), "urn:act", "http://ep")
+	def, err := Security{Addressing: true}.buildHeaders(` soapenv:mustUnderstand="1"`, time.Now(), "urn:act", "http://ep")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -18,7 +18,7 @@ func TestWSAddressingOverrides(t *testing.T) {
 	}
 	s := Security{Addressing: true, WSAAction: "urn:other", WSAVersion: "2004/08", WSAFrom: "urn:me", WSAReplyTo: "http://reply", WSAFaultTo: "http://faults",
 		WSAMessageID: "urn:uuid:fixed", WSARelatesTo: "urn:uuid:prev", WSAMustUnderstand: true}
-	h, err := s.BuildHeaders("soapenv:", time.Now(), "urn:act", "http://ep")
+	h, err := s.buildHeaders(` soapenv:mustUnderstand="1"`, time.Now(), "urn:act", "http://ep")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -32,7 +32,7 @@ func TestWSAddressingOverrides(t *testing.T) {
 	if strings.Contains(h, "2005/08") {
 		t.Errorf("mixed namespaces:\n%s", h)
 	}
-	none, _ := Security{Addressing: true, WSAMessageID: "none"}.BuildHeaders("s:", time.Now(), "a", "")
+	none, _ := Security{Addressing: true, WSAMessageID: "none"}.buildHeaders(` s:mustUnderstand="1"`, time.Now(), "a", "")
 	if strings.Contains(none, "MessageID") {
 		t.Errorf("MessageID not left out:\n%s", none)
 	}

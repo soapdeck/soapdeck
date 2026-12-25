@@ -310,11 +310,14 @@ func SignEnvelope(env string, s Security, tlsID TLSConfig) (string, error) {
 
 // SecureEnvelope applies the whole Security configuration (UsernameToken, Timestamp, Addressing, signature, encryption).
 func SecureEnvelope(env string, s Security, tlsID TLSConfig, action, to string) (string, error) {
-	hdr, err := s.BuildHeaders(envPrefix(env), time.Now(), action, to)
+	e, _ := findEnvelope(env)
+	hdr, err := s.buildHeaders(e.mustUnderstand(), time.Now(), action, to)
 	if err != nil {
 		return "", err
 	}
-	env = InjectHeader(env, hdr)
+	if env, err = InjectHeader(env, hdr); err != nil {
+		return "", err
+	}
 	if s.Encrypt && s.EncryptFirst {
 		if env, err = EncryptEnvelope(env, s); err != nil {
 			return "", err
