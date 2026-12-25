@@ -63,9 +63,9 @@ func secretItem(field string, m map[string]any) string {
 var scripts = map[string]bool{"script": true, "setupScript": true, "teardownScript": true}
 
 // transient fields are local state that does not belong in a shared file. They are dropped on export and
-// ignored on import: "file" is the folder SoapDeck writes the project to, so a file must never choose it, and
-// "sourceReview" is set by SoapDeck itself (see NeedsSourceReview).
-var transient = []string{"loadError", "file", "sourceReview"}
+// ignored on import: "file" is the folder SoapDeck writes the project to, so a file must never choose it,
+// "sourceReview" is set by SoapDeck itself (see NeedsSourceReview), and "workspace" is the workspace that shows it.
+var transient = []string{"loadError", "file", "sourceReview", "workspace"}
 
 func clone(v any) any {
 	b, _ := json.Marshal(v)
@@ -173,17 +173,31 @@ func restore(dst, old any, field string) {
 }
 
 // counterparts returns a function that finds the item of old that e, at position i of a new list, is a later version of:
-// the one with the same "id", or for items without one the item at the same position.
+// the one with the same "id", for headers and variables without one the one with the same name, or else the item at the
+// same position.
 func counterparts(old []any) func(e any, i int) any {
-	byID := map[string]any{}
+	byID, named := map[string]any{}, map[string][]any{}
 	for _, o := range old {
-		if m, ok := o.(map[string]any); ok && str(m, "id") != "" {
-			byID[str(m, "id")] = m
+		m, ok := o.(map[string]any)
+		if !ok {
+			continue
+		}
+		if id := str(m, "id"); id != "" {
+			byID[id] = m
+		} else if k := str(m, "k"); k != "" { // the same name can be there more than once
+			named[k] = append(named[k], m)
 		}
 	}
 	return func(e any, i int) any {
 		if m, ok := e.(map[string]any); ok && str(m, "id") != "" {
 			return byID[str(m, "id")]
+		} else if ok && str(m, "k") != "" {
+			same := named[str(m, "k")]
+			if len(same) == 0 {
+				return nil
+			}
+			named[str(m, "k")] = same[1:]
+			return same[0]
 		}
 		if i < len(old) {
 			return old[i]
@@ -301,10 +315,16 @@ func (m *Manifest) EmbedLocalWSDL(docs []string) (warnings []string) {
 		}
 		m.Files["wsdl/"+filepath.ToSlash(rel)] = string(b)
 	}
-	if _, ok := m.Files["wsdl/"+filepath.Base(src)]; ok {
-		m.Project["source"] = "wsdl/" + filepath.Base(src)
-	}
+	m.HideLocalPath()
 	return warnings
+}
+
+// HideLocalPath makes the project name its local WSDL as the copy in the project, whether that is there or not: where
+// the file is on this computer is not for the people who get the project.
+func (m *Manifest) HideLocalPath() {
+	if src := str(m.Project, "source"); filepath.IsAbs(src) || strings.HasPrefix(strings.ToLower(src), "file:") {
+		m.Project["source"] = "wsdl/" + path.Base(filepath.ToSlash(src))
+	}
 }
 
 func marshal(v any) []byte {

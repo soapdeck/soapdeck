@@ -198,6 +198,9 @@ func (l *loader) loadDoc(loc string, isRoot bool) error {
 	return nil
 }
 
+// LocalPath returns the path in a file:/// address, and anything else as it is.
+func LocalPath(loc string) string { return normLoc(loc) }
+
 func normLoc(loc string) string {
 	if strings.HasPrefix(loc, "file:///") {
 		r := loc[8:]
