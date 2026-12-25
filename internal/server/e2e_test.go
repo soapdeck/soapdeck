@@ -283,3 +283,18 @@ func runUI(t *testing.T, s *Server, app http.Handler, steps string, hits *hitLog
 		t.Fatalf("no result from the UI script within the time limit (%s)", br.Name)
 	}
 }
+
+// Two windows with the same workspace, for example a second tab. See windows.js.
+func TestE2ETwoWindows(t *testing.T) {
+	s, err := New(t.TempDir(), "e2e-token")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if err := s.DB.SaveWorkspace([]byte(`{"projects":[{"id":"p1","name":"One","raw":true,"requests":[
+	  {"id":"r1","name":"First","body":"<a/>","endpoint":"http://old/","soapVersion":"1.1","headers":[],"assertions":[],"auth":{"type":"none"},"security":{}},{"id":"r2","name":"Second","body":"<b/>"}]}],
+	  "envs":[{"id":"e1","name":"Dev","vars":{"a":"1"}},{"id":"e2","name":"Test","vars":{}}],"activeEnv":"e1"}`)); err != nil {
+		t.Fatal(err)
+	}
+	runUI(t, s, s.Handler(), "windows.js", &hitLog{}, nil)
+}

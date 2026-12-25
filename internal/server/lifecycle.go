@@ -85,6 +85,7 @@ func (s *Server) hello(w http.ResponseWriter, r *http.Request) {
 	if id := r.URL.Query().Get("id"); id != "" && len(id) < 64 {
 		s.life.hello(id)
 	}
+	s.revHeader(w) // so that a window notices what another one saved
 	w.WriteHeader(http.StatusNoContent)
 }
 

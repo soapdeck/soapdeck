@@ -3,6 +3,7 @@
 package store
 
 import (
+	"crypto/rand"
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
@@ -13,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -196,7 +198,7 @@ func (d *DB) DropLostSecrets() error {
 	if b, err = d.box.DropLost(b); err != nil {
 		return err
 	}
-	if err := d.writeWorkspace(b); err != nil {
+	if err := d.writeWorkspace(b, nil, ""); err != nil {
 		return err
 	}
 	d.lost.Store(0)
@@ -278,7 +280,19 @@ func hashOf(b []byte) string { h := sha256.Sum256(b); return hex.EncodeToString(
 
 // SaveWorkspace stores the workspace JSON: everything except the saved requests goes to one meta row,
 // and every saved request gets its own row, so unchanged requests are not rewritten.
-func (d *DB) SaveWorkspace(b []byte) error {
+func (d *DB) SaveWorkspace(b []byte) error { return d.SaveWorkspaceFrom(b, nil, "") }
+
+// ErrOutdated says that the stored workspace is not the version a save was based on.
+var ErrOutdated = errors.New("the workspace was changed in another window")
+
+// WorkspaceRev names the version of the stored workspace. It changes with every save.
+func (d *DB) WorkspaceRev() (string, error) { return d.Meta(revKey) }
+
+const revKey = "workspace-rev"
+
+// SaveWorkspaceFrom stores the workspace as version rev, if the stored one is one of the versions in from; otherwise it
+// fails with ErrOutdated. Without from it always stores it. Without rev it picks a name.
+func (d *DB) SaveWorkspaceFrom(b []byte, from []string, rev string) error {
 	b, err := d.box.SealJSON(b) // secrets never reach the database in plain text
 	if err != nil {
 		return err
@@ -293,15 +307,18 @@ func (d *DB) SaveWorkspace(b []byte) error {
 			return err
 		}
 	}
-	if err := d.writeWorkspace(b); err != nil {
+	if err := d.writeWorkspace(b, from, rev); err != nil {
 		return err
 	}
 	d.lost.Store(int64(kept))
 	return nil
 }
 
-// writeWorkspace stores a workspace whose secrets are sealed.
-func (d *DB) writeWorkspace(b []byte) error {
+// writeWorkspace stores a workspace whose secrets are sealed. See SaveWorkspaceFrom for from and rev.
+func (d *DB) writeWorkspace(b []byte, from []string, rev string) error {
+	if rev == "" {
+		rev = rand.Text()
+	}
 	var top raw
 	if err := json.Unmarshal(b, &top); err != nil {
 		return err
@@ -348,6 +365,20 @@ func (d *DB) writeWorkspace(b []byte) error {
 		return err
 	}
 	defer tx.Rollback()
+	// a write first, which locks the database, so that no other save gets between the check and the rest
+	var was string
+	if _, err := tx.Exec(`INSERT INTO meta(k,v) VALUES(?,'') ON CONFLICT(k) DO NOTHING`, "x:"+revKey); err != nil {
+		return err
+	}
+	if err := tx.QueryRow(`SELECT v FROM meta WHERE k=?`, "x:"+revKey).Scan(&was); err != nil {
+		return err
+	}
+	if from != nil && !slices.Contains(from, was) {
+		return ErrOutdated
+	}
+	if _, err := tx.Exec(`UPDATE meta SET v=? WHERE k=?`, rev, "x:"+revKey); err != nil {
+		return err
+	}
 	if _, err := tx.Exec(`INSERT INTO meta(k,v) VALUES('workspace',?) ON CONFLICT(k) DO UPDATE SET v=excluded.v`, string(meta)); err != nil {
 		return err
 	}
