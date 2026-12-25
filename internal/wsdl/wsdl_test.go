@@ -1,8 +1,13 @@
 package wsdl
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+
+	"golang.org/x/text/encoding/charmap"
+	"golang.org/x/text/encoding/unicode"
 )
 
 func TestLoadCalc(t *testing.T) {
@@ -151,5 +156,30 @@ func TestWCFPolicyEnablesAddressing(t *testing.T) {
 		if p.Addressing != want {
 			t.Errorf("port %s: addressing=%v, want %v", p.Name, p.Addressing, want)
 		}
+	}
+}
+
+// WSDL and XSD files of older services are often not in UTF-8.
+func TestLoadFilesInOtherEncodings(t *testing.T) {
+	dir := t.TempDir()
+	const xsd = `<?xml version="1.0" encoding="windows-1252"?><xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" targetNamespace="urn:t" elementFormDefault="qualified"><xs:element name="Größe" type="xs:string"/></xs:schema>`
+	const def = `<?xml version="1.0" encoding="UTF-16"?><definitions xmlns="http://schemas.xmlsoap.org/wsdl/" xmlns:soap="http://schemas.xmlsoap.org/wsdl/soap/" xmlns:t="urn:t" targetNamespace="urn:t">
+<types><xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"><xs:import namespace="urn:t" schemaLocation="t.xsd"/></xs:schema></types>
+<message name="In"><part name="p" element="t:Größe"/></message>
+<portType name="P"><operation name="Prüfen"><documentation>für alle</documentation><input message="t:In"/></operation></portType>
+<binding name="B" type="t:P"><soap:binding transport="http://schemas.xmlsoap.org/soap/http"/><operation name="Prüfen"><soap:operation soapAction=""/><input><soap:body use="literal"/></input></operation></binding>
+<service name="S"><port name="Q" binding="t:B"><soap:address location="http://localhost/"/></port></service></definitions>`
+	b, _ := charmap.Windows1252.NewEncoder().Bytes([]byte(xsd))
+	os.WriteFile(filepath.Join(dir, "t.xsd"), b, 0o600)
+	b, _ = unicode.UTF16(unicode.LittleEndian, unicode.UseBOM).NewEncoder().Bytes([]byte(def))
+	f := filepath.Join(dir, "s.wsdl")
+	os.WriteFile(f, b, 0o600)
+	d, err := Load(f, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	op := d.Services[0].Ports[0].Operations[0]
+	if op.Name != "Prüfen" || op.Documentation != "für alle" || !strings.Contains(op.Request, "Größe") || len(d.Warnings) > 0 {
+		t.Fatalf("%+v %v", op, d.Warnings)
 	}
 }
