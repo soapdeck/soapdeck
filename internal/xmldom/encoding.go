@@ -57,6 +57,23 @@ func UTF8(data []byte) ([]byte, error) {
 	return convert(data, enc)
 }
 
+// DecodeAs is UTF8 for a document that comes with the name of its encoding, which counts more than the declaration. Without
+// a name, or with a wrong one, the document says it itself. "utf-8" and "us-ascii" are often sent whatever the text is in.
+func DecodeAs(data []byte, name string) ([]byte, error) {
+	name = strings.ToLower(strings.TrimSpace(name))
+	marked := len(data) > 1 && (data[0] == 0xff && data[1] == 0xfe || data[0] == 0xfe && data[1] == 0xff || data[0] == '<' && data[1] == 0 || data[0] == 0 && data[1] == '<')
+	if marked || bytes.HasPrefix(data, []byte("\xef\xbb\xbf")) || name == "utf-8" || name == "utf8" || name == "us-ascii" {
+		return UTF8(data)
+	}
+	if name == "utf-16" {
+		return convert(data, unicode.UTF16(unicode.LittleEndian, unicode.UseBOM))
+	}
+	if enc, _ := ianaindex.IANA.Encoding(name); enc != nil {
+		return convert(data, enc)
+	}
+	return UTF8(data)
+}
+
 func convert(data []byte, enc encoding.Encoding) ([]byte, error) {
 	b, err := enc.NewDecoder().Bytes(data)
 	if err != nil {

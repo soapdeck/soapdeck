@@ -288,10 +288,8 @@ func Send(ctx context.Context, r Request) (*Response, error) {
 	var atts []PartInfo
 	if rb, parts, ok := ParseMultipart(resp.Header.Get("Content-Type"), data); ok {
 		rootData, atts = rb, parts
-	}
-	rootData, err = decodeEnvelope(rootData, resp.Header.Get("Content-Type"))
-	if err != nil {
-		return nil, err
+	} else {
+		rootData = DecodeText(data, resp.Header.Get("Content-Type"))
 	}
 	out := &Response{Status: resp.StatusCode, StatusText: resp.Status, Headers: map[string]string{},
 		Body: string(rootData), Attachments: atts, DurationMs: time.Since(start).Milliseconds(), Size: len(data),
