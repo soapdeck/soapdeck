@@ -34,6 +34,7 @@ type linkState struct {
 
 type localDocs struct {
 	docs  []string
+	left  []string // problems in the WSDL, such as a schema that could not be read and so is not copied
 	seen  *wsdl.Seen
 	until time.Time // when to look again for a document that was missing; zero: none was
 }
@@ -73,13 +74,16 @@ func (s *Server) manifestFor(project map[string]any, profiles []map[string]any) 
 			m.HideLocalPath()
 			return m, append(left, "WSDL not copied: "+err.Error())
 		}
-		known = localDocs{docs: d.Documents, seen: wsdl.See(d.Documents)}
+		known = localDocs{docs: d.Documents, left: d.Warnings, seen: wsdl.See(d.Documents)}
 		if len(d.Warnings) > 0 {
 			known.until = time.Now().Add(30 * time.Second)
 		}
 		s.links.mu.Lock()
 		s.links.docs[src] = known
 		s.links.mu.Unlock()
+	}
+	for _, w := range known.left {
+		left = append(left, "in the WSDL: "+w)
 	}
 	return m, append(left, m.EmbedLocalWSDL(known.docs)...)
 }
