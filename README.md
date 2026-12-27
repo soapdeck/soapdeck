@@ -76,14 +76,14 @@ Scripts, data tables and the service's own fields in a message (such as `<pin>`)
 
 **Import project** (in the Add WSDL dialog, or on the welcome screen) takes a project folder, a `.soapdeck.json` file, or a **SoapUI project** (`*-soapui-project.xml`). From a SoapUI project it imports:
 - each WSDL, using SoapUI's cached copy when present, so no network is needed
-- requests with headers, Basic, NTLM or Kerberos auth, WS-Security UsernameToken (text or digest) and timestamp, WS-Addressing settings, and the logins set per endpoint
-- test suites with request, delay, properties, conditional goto, same-suite calls and property-transfer steps (transfers become extractions)
+- requests with headers, encoding, timeout, Basic, NTLM or Kerberos auth, WS-Security UsernameToken (text or digest) and timestamp, WS-Addressing settings, and the logins set per endpoint
+- test suites with request, delay, properties, conditional goto, same-suite calls and property-transfer steps (a transfer from a response becomes an extraction, any other a **Set** step)
 - Groovy script steps, script assertions and setup/teardown scripts, kept as comments in disabled JavaScript steps so you can port them ([scripting guide](docs/scripting.md#moving-from-soapui-groovy))
 - these assertions: valid and invalid status codes, contains / not contains, XPath and XQuery match, WS-Addressing response, SOAP response, SOAP fault / not SOAP fault, schema compliance, response SLA
-- mock services (responses, status, headers, sequence, XPath and query-match dispatch) and Mock Response test steps, onto the project's Mock tab
+- mock services (responses, status, headers, sequence, XPath and query-match dispatch) and Mock Response test steps, onto the project's Mock tab. The step itself becomes a **Wait for callback** step that is off: have the service call `${callbackUrl}`, then turn it on
 - project properties, as an environment named "SoapUI: <project>"
 
-`${#Project#name}` and the other property scopes become `${name}`. `${#Global#name}`, `${#Env#name}` and `${#System#name}` read values from outside the project file, so the import warnings list the variables to add. Check the warnings for everything else that was not imported, such as load tests. Translate Groovy mock dispatch scripts to JavaScript on the Mock tab.
+`${#Project#name}`, the other property scopes and `${Properties step#name}` become `${name}`. When two properties have the same name, the inner one gets its place in front, such as `${case_name}`, and the import warnings say so. `${Step#Response#//path}` becomes an extraction on that step, which fails the step when nothing matches. `${=java.util.UUID.randomUUID()}` and the usual expressions for the current time become `${=uuid}`, `${=now}` and `${=date}`; other Groovy expressions stay as text. `${#Global#name}`, `${#Env#name}` and `${#System#name}` read values from outside the project file, so the import warnings list the variables to add. Check the warnings for everything else that was not imported, such as load tests. Translate Groovy mock dispatch scripts to JavaScript on the Mock tab.
 
 **Projects from other people:** if the WSDL address of an imported project contains `${variables}`, SoapDeck does not load it until you click **Reload WSDL**, see the address and agree, because loading sends the values there. Until then, test suites, load tests, `soapdeck mock` and the MCP server do not load it for that project either. Symbolic links inside a project folder are refused, also for WSDL and schema files, and request bodies and scripts are read only from `requests/*.xml` and `scripts/*.js`. See the [user guide](docs/user-guide.md) for what to check before you send.
 

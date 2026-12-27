@@ -3,6 +3,7 @@ package soapui
 import (
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 
@@ -105,7 +106,7 @@ func (im *importer) mockService(ms *etree.Element, g *group, ports map[string][]
 				status = s
 			}
 			body := im.expand(rawText(re, "responseContent"), owhere)
-			if strings.Contains(body, "${=") {
+			if hasGroovy(body) {
 				im.warnf("%s: response %q uses a Groovy expression (${=…}): only ${=uuid}, ${=now}, ${=date}, ${=epoch} and ${=random} work in SoapDeck", owhere, attr(re, "name"))
 			}
 			r := map[string]any{"name": attr(re, "name"), "body": body, "status": status, "delayMs": 0, "matchType": "", "matchValue": ""}
@@ -182,6 +183,11 @@ func (im *importer) mockService(ms *etree.Element, g *group, ports map[string][]
 				}
 			} else {
 				im.warnf("%s: %s dispatch needs translation to JavaScript on the Mock tab; using the default response", owhere, style)
+				for _, r := range rs {
+					for _, v := range reScriptValue.FindAllString(r.m["body"].(string), -1) {
+						im.warnf("%s: the script sets %s for its responses, which SoapDeck scripts cannot do: put the text in the responses", owhere, v)
+					}
+				}
 			}
 			def := text(mo, "defaultResponse")
 			for _, r := range rs {
@@ -206,6 +212,8 @@ func (im *importer) mockService(ms *etree.Element, g *group, ports map[string][]
 		g.m.Project["mock"] = mock
 	}
 }
+
+var reScriptValue = regexp.MustCompile(`\$\{[^#}=$.]+\}`)
 
 // mockStepService rewrites a Mock Response test step as a one-operation mock service.
 func mockStepService(name string, cfg *etree.Element) *etree.Element {
