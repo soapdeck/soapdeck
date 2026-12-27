@@ -6,12 +6,16 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"math"
 	"net/http"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/beevik/etree"
 
 	"github.com/soapdeck/soapdeck/internal/query"
 	"github.com/soapdeck/soapdeck/internal/soapclient"
@@ -182,7 +186,7 @@ func EvalAssertionsFor(as []Assertion, resp *soapclient.Response, vars map[strin
 			if err != nil {
 				res.Message = err.Error()
 			} else {
-				res.Pass = got == a.Expected
+				res.Pass = got == a.Expected || sameXML(got, a.Expected)
 				res.Message = fmt.Sprintf("got %.500q, expected %.500q", got, a.Expected)
 			}
 		case "wsa":
@@ -193,6 +197,64 @@ func EvalAssertionsFor(as []Assertion, resp *soapclient.Response, vars map[strin
 		out = append(out, res)
 	}
 	return out
+}
+
+// sameXML compares two pieces of XML by their elements, attributes and text. Prefixes, declarations of namespaces that are
+// not used and the white space around text make no difference.
+func sameXML(a, b string) bool {
+	if !strings.Contains(a, "<") || !strings.Contains(b, "<") {
+		return false
+	}
+	x, y := etree.NewDocument(), etree.NewDocument()
+	if x.ReadFromString("<r>"+a+"</r>") != nil || y.ReadFromString("<r>"+b+"</r>") != nil {
+		return false
+	}
+	return x.Root() != nil && y.Root() != nil && sameElement(x.Root(), y.Root())
+}
+
+func sameElement(x, y *etree.Element) bool {
+	if x.Tag != y.Tag || x.NamespaceURI() != y.NamespaceURI() {
+		return false
+	}
+	attrs := func(e *etree.Element) map[string]string {
+		m := map[string]string{}
+		for _, a := range e.Attr {
+			if a.Space != "xmlns" && (a.Space != "" || a.Key != "xmlns") {
+				m[a.NamespaceURI()+" "+a.Key] = a.Value
+			}
+		}
+		return m
+	}
+	if !maps.Equal(attrs(x), attrs(y)) {
+		return false
+	}
+	// text and elements in order; comments do not count
+	parts := func(e *etree.Element) (texts []string, elements []*etree.Element) {
+		texts = []string{""}
+		for _, c := range e.Child {
+			switch c := c.(type) {
+			case *etree.CharData:
+				texts[len(texts)-1] += c.Data
+			case *etree.Element:
+				texts, elements = append(texts, ""), append(elements, c)
+			}
+		}
+		for i := range texts {
+			texts[i] = strings.TrimSpace(texts[i])
+		}
+		return texts, elements
+	}
+	tx, ex := parts(x)
+	ty, ey := parts(y)
+	if !slices.Equal(tx, ty) {
+		return false
+	}
+	for i := range ex { // as many as in ey, since there is one text more than there are elements
+		if !sameElement(ex[i], ey[i]) {
+			return false
+		}
+	}
+	return true
 }
 
 // hasElement looks for a start tag with this local name, or this prefix:name. Comments, CDATA and attribute values do not
