@@ -101,6 +101,17 @@ func TestScriptTimeout(t *testing.T) {
 	}
 }
 
+// On a slow computer a script can be cancelled before it has begun.
+func TestScriptCancelledAtTheStart(t *testing.T) {
+	for i := range 300 {
+		ctx, cancel := context.WithCancel(context.Background())
+		time.AfterFunc(time.Duration(i)*10*time.Microsecond, cancel)
+		if out := runScript(ctx, scriptInput{kind: kindStep, code: "while (true) {}"}); out.status != "error" || out.message != "cancelled" {
+			t.Fatalf("%+v", out)
+		}
+	}
+}
+
 func TestScriptVars(t *testing.T) {
 	vars := map[string]string{"keep": "1", "drop": "x", "n": "5"}
 	out := runScript(context.Background(), scriptInput{kind: kindStep, vars: vars, code: `

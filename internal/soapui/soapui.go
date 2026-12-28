@@ -89,10 +89,25 @@ func attr(e *etree.Element, name string) string {
 type importer struct {
 	warn        map[string]bool
 	warnings    []string
-	pendingReqs []any                     // requests made for the test steps of the case being converted
+	pendingReqs []caseRequest             // requests made for the test steps of the case being converted
 	mockSteps   []*etree.Element          // Mock Response test steps, turned into mock services at the end
 	names       map[string]bool           // names of the properties in the project
 	logins      map[string]*etree.Element // the logins set per endpoint
+
+	// the places that can be read at the moment, see values.go
+	project, suite, tcase scope
+	lifted                scope            // the variables of test cases whose defaults went to the suite, see caseScopes
+	callees               map[string]scope // the test cases of the suite, by id and name
+	steps                 map[string]*stepRef
+	madeVars              map[string]bool // variables made for values of a response
+	reads                 int             // how often a value of a response was read
+
+	described map[*etree.Element]bool // the descriptions that were imported
+}
+
+type caseRequest struct {
+	r map[string]any
+	g *group
 }
 
 func (im *importer) warnf(format string, a ...any) {
@@ -103,44 +118,11 @@ func (im *importer) warnf(format string, a ...any) {
 	}
 }
 
-var (
-	reScoped = regexp.MustCompile(`\$\{#(?:Project|TestSuite|TestCase|MockService|MockResponse)#([^}]+)\}`)
-	reOuter  = regexp.MustCompile(`\$\{#(Global|Env|System)#([^}]+)\}`)
-	reScript = regexp.MustCompile(`\$\{=[^}]*\}`)
-	reStep   = regexp.MustCompile(`\$\{[^#}=$][^}]*#[^}]+\}`)
-)
-
-var outer = map[string]string{
-	"Global": "SoapUI's global properties", "Env": "the environment variables of the computer", "System": "Java's system properties",
-}
-
-// expand rewrites SoapUI property expansions: ${#Project#name} and the other scopes become ${name}. Values that SoapUI
-// takes from outside the project are not in the file, so the warning says which to add.
-func (im *importer) expand(s, where string) string {
-	s = reOuter.ReplaceAllStringFunc(s, func(m string) string {
-		x := reOuter.FindStringSubmatch(m)
-		name := x[2]
-		if im.names[name] { // the project has its own value under this name
-			name = strings.ToLower(x[1]) + "_" + name
-		}
-		im.warnf("%s in %s comes from %s, which are not in the project file: add the variable ${%s} to an environment", m, where, outer[x[1]], name)
-		return "${" + name + "}"
-	})
-	s = reScoped.ReplaceAllString(s, "$${$1}")
-	if reScript.MatchString(s) {
-		im.warnf("%s uses a Groovy expression ${=…}, which SoapDeck cannot run: left as text", where)
-	}
-	if reStep.MatchString(s) {
-		im.warnf("%s reads another step's value (${Step#Property}): use a property transfer or an extraction instead", where)
-	}
-	return s
-}
-
-func (im *importer) properties(e *etree.Element, where string) []any {
+func (im *importer) properties(e *etree.Element, where string, names scope) []any {
 	out := []any{}
 	for _, p := range kids(kid(e, "properties"), "property") {
 		if n := text(p, "name"); n != "" {
-			out = append(out, map[string]any{"k": n, "v": im.expand(text(p, "value"), fmt.Sprintf("property %q of %s", n, where))})
+			out = append(out, map[string]any{"k": names.variable(n), "v": im.expand(rawText(p, "value"), fmt.Sprintf("property %q of %s", n, where))})
 		}
 	}
 	return out
@@ -189,7 +171,8 @@ func Convert(data []byte) (*Result, error) {
 	if kid(root, "encryptedContent") != nil {
 		return nil, errors.New("this SoapUI project is password-protected: remove the project password in SoapUI, save, and import again")
 	}
-	im := &importer{warn: map[string]bool{}, names: map[string]bool{}, logins: map[string]*etree.Element{}}
+	im := &importer{described: map[*etree.Element]bool{}, warn: map[string]bool{}, names: map[string]bool{}, logins: map[string]*etree.Element{}, project: scope{}}
+	im.declare(im.project, propertyNames(root), "project", "the project")
 	for _, p := range root.FindElements("//properties/property") {
 		im.names[text(p, "name")] = true
 	}
@@ -268,35 +251,39 @@ func Convert(data []byte) (*Result, error) {
 		}
 	}
 
-	// test suites go to the project of the first interface they call
+	// a test suite goes to the project that most of its requests belong to
 	for _, ts := range kids(root, "testSuite") {
-		suite := map[string]any{"id": newID(), "name": attr(ts, "name"), "vars": im.properties(ts, fmt.Sprintf("test suite %q", attr(ts, "name"))), "cases": []any{}}
-		var owner *group
+		im.suite = scope{}
+		im.declare(im.suite, propertyNames(ts), "suite", fmt.Sprintf("test suite %q", attr(ts, "name")), im.project)
+		suite := map[string]any{"id": newID(), "name": attr(ts, "name"), "vars": im.properties(ts, fmt.Sprintf("test suite %q", attr(ts, "name")), im.suite), "cases": []any{}}
+		scopes, defaults := im.caseScopes(ts)
+		suite["vars"] = append(suite["vars"].([]any), defaults...)
 		caseIDs := map[string]string{}
-		for _, tc := range kids(ts, "testCase") {
-			c, g := im.testCase(tc, byIface)
+		var reqs []caseRequest
+		for i, tc := range kids(ts, "testCase") {
+			im.tcase = scopes[i]
+			c := im.testCase(tc, byIface)
 			for _, key := range []string{attr(tc, "id"), attr(tc, "name")} {
 				if key != "" {
 					caseIDs[key] = c["id"].(string)
 				}
 			}
-			if owner == nil {
-				owner = g
-			}
 			suite["cases"] = append(suite["cases"].([]any), c)
-			if g != nil && g != owner {
-				im.warnf("test suite %q calls more than one WSDL: all of it was put in %q", attr(ts, "name"), owner.m.Project["name"])
-			}
-			for _, r := range im.pendingReqs {
-				target := owner
-				if target == nil {
-					target = g
-				}
-				if target != nil {
-					target.m.Project["requests"] = append(target.m.Project["requests"].([]any), r)
-				}
-			}
+			reqs = append(reqs, im.pendingReqs...)
 			im.pendingReqs = nil
+		}
+		im.describe(suite, ts)
+		im.suite, im.tcase, im.steps, im.callees, im.lifted = nil, nil, nil, nil, nil
+		owner := ownerOf(reqs)
+		var strangers []string
+		for _, q := range reqs {
+			owner.m.Project["requests"] = append(owner.m.Project["requests"].([]any), q.r)
+			if q.g != owner {
+				strangers = append(strangers, fmt.Sprintf("%q", q.r["name"]))
+			}
+		}
+		if len(strangers) > 0 {
+			im.warnf("test suite %q calls more than one WSDL: all of it was put in %q, whose WSDL does not have the operations of %s (they are sent as they are, but a schema check on them fails)", attr(ts, "name"), owner.m.Project["name"], strings.Join(strangers, ", "))
 		}
 		for _, entry := range suite["cases"].([]any) {
 			for _, step := range entry.(map[string]any)["steps"].([]any) {
@@ -329,21 +316,8 @@ func Convert(data []byte) (*Result, error) {
 		ports[g] = portsByBinding(g)
 		resolveOps(g, ports[g])
 	}
-	for _, ms := range append(kids(root, "mockService"), im.mockSteps...) {
-		var g *group
-		for _, mo := range kids(ms, "mockOperation") {
-			if g = byIface[attr(mo, "interface")]; g != nil {
-				break
-			}
-		}
-		switch {
-		case g == nil:
-			im.warnf("mock service %q has no operation of an imported interface: skipped", attr(ms, "name"))
-		case ports[g] == nil:
-			im.warnf("mock service %q not imported: its WSDL is not cached in the SoapUI project; create it on the Mock tab", attr(ms, "name"))
-		default:
-			im.mockService(ms, g, ports[g])
-		}
+	for _, ms := range append(kids(root, "mockService"), mergeMockSteps(im.mockSteps)...) {
+		im.mockServices(ms, byIface, ports)
 	}
 	if n := len(kids(root, "restMockService")); n > 0 {
 		im.warnf("%d REST mock service(s) skipped: SoapDeck is for SOAP", n)
@@ -351,7 +325,11 @@ func Convert(data []byte) (*Result, error) {
 	if wss := kid(root, "wssContainer"); wss != nil && len(wss.ChildElements()) > 0 {
 		im.warnf("project-level WS-Security configurations (keystores, outgoing/incoming WSS) are not imported: set signing and encryption on each request's Security tab")
 	}
-	if props := im.properties(root, "the project"); len(props) > 0 {
+	for _, g := range groups {
+		im.describe(g.m.Project, root)
+	}
+	im.descriptions(root)
+	if props := im.properties(root, "the project", im.project); len(props) > 0 {
 		vars := map[string]any{}
 		for _, p := range props {
 			kv := p.(map[string]any)
@@ -385,10 +363,14 @@ func (im *importer) request(call *etree.Element, in *iface, op, action, name str
 		"assertions": []any{},
 		"opHint":     map[string]any{"binding": in.name, "operation": op},
 	}
+	im.describe(r, call)
 	for _, s := range kids(kid(call, "settings"), "setting") {
 		if strings.HasSuffix(attr(s, "id"), "@request-headers") {
 			r["headers"] = im.headers(s.Text(), where)
 		}
+	}
+	if o := im.options(call, where); len(o) > 0 {
+		r["transport"] = o
 	}
 	im.login(r, im.loginOf(call, ep), where)
 	if wsa := kid(call, "wsaConfig"); wsa != nil && attr(call, "useWsAddressing") == "true" {
@@ -420,10 +402,50 @@ func (im *importer) request(call *etree.Element, in *iface, op, action, name str
 			sec["wsaMustUnderstand"] = true
 		}
 	}
+	if v := attr(call, "outgoingWss"); v != "" {
+		im.warnf("%s uses the outgoing WS-Security configuration %q, which is not imported: set it up on its Security tab", where, v)
+	}
+	if v := attr(call, "sslKeystore"); v != "" {
+		im.warnf("%s uses the keystore %q, which is not imported: choose the certificate in a connection profile", where, v)
+	}
 	if len(kids(call, "attachment")) > 0 {
 		im.warnf("%s has attachments: add the files again on its Attachments tab", where)
 	}
 	return r
+}
+
+// options reads what SoapUI sets per request on how to send it.
+func (im *importer) options(call *etree.Element, where string) map[string]any {
+	o := map[string]any{}
+	switch enc := strings.ToLower(text(call, "encoding")); enc {
+	case "", "utf-8", "utf8", "<default>":
+	case "iso-8859-1", "windows-1252", "utf-16":
+		o["encoding"] = enc
+	default:
+		im.warnf("%s is sent as %s in SoapUI, which SoapDeck does not have: it uses UTF-8", where, enc)
+	}
+	if ms, err := strconv.Atoi(attr(call, "timeout")); err == nil && ms > 0 && ms < 24*3600*1000 {
+		o["timeoutSec"] = (ms + 999) / 1000
+	}
+	for _, s := range kids(kid(call, "settings"), "setting") {
+		_, key, _ := strings.Cut(attr(s, "id"), "@")
+		on := strings.TrimSpace(s.Text()) == "true"
+		switch strings.ReplaceAll(key, "_", "-") {
+		case "follow-redirects":
+			if !on {
+				o["followRedirects"] = false
+			}
+		case "skip-soap-action":
+			if on {
+				o["skipAction"] = true
+			}
+		case "entitize-properties":
+			if on {
+				o["escapeXml"] = true
+			}
+		}
+	}
+	return o
 }
 
 // login is what SoapUI logs in with: over HTTP, or with a WS-Security UsernameToken when it has a password type.
@@ -522,6 +544,7 @@ func (im *importer) assertions(req *etree.Element, where string) []any {
 	add := func(t, v string) { out = append(out, map[string]any{"type": t, "value": v}) }
 	for _, a := range kids(req, "assertion") {
 		if attr(a, "disabled") == "true" {
+			im.warnf("%s: the assertion %q is off in SoapUI, so it was not imported", where, attr(a, "type"))
 			continue
 		}
 		cfg := kid(a, "configuration")
@@ -541,7 +564,14 @@ func (im *importer) assertions(req *etree.Element, where string) []any {
 			if path == "" {
 				path = text(cfg, "query")
 			}
-			out = append(out, map[string]any{"type": "xquery", "value": im.expand(path, where), "expected": im.expand(text(cfg, "content"), where)})
+			want := text(cfg, "content")
+			if m := reFragment.FindStringSubmatch(want); m != nil {
+				want = m[1] // SoapUI's way to write a result that is not an element
+			}
+			if text(cfg, "allowWildcards") == "true" && strings.Contains(want, "*") {
+				im.warnf("%s: XQuery Match with wildcards imported as an exact match", where)
+			}
+			out = append(out, map[string]any{"type": "xquery", "value": im.expand(path, where), "expected": im.expand(want, where)})
 		case "Valid HTTP Status Codes", "Invalid HTTP Status Codes":
 			codes := strings.FieldsFunc(text(cfg, "codes"), func(r rune) bool { return r == ',' || r == ' ' })
 			if len(codes) > 0 {
@@ -565,9 +595,13 @@ func (im *importer) assertions(req *etree.Element, where string) []any {
 				}
 			} else {
 				if regex || icase {
-					im.warnf("%s: a NotContains assertion with regex or ignore-case was imported as plain text", where)
+					if strings.Contains(tok, "${") {
+						im.warnf("%s: variables in a NotContains assertion with regex or ignore-case are not filled in: use vars in its script", where)
+					}
+					add("script", notContains(tok, regex, icase))
+				} else {
+					add("notContains", tok)
 				}
-				add("notContains", tok)
 			}
 		case "XPath Match":
 			p, want := cleanXPath(text(cfg, "path")), im.expand(text(cfg, "content"), where)
@@ -613,150 +647,32 @@ func (im *importer) addressingCheck(cfg *etree.Element, where string) {
 	}
 }
 
-func (im *importer) testCase(tc *etree.Element, byIface map[string]*group) (map[string]any, *group) {
-	c := map[string]any{"id": newID(), "name": attr(tc, "name"), "disabled": attr(tc, "disabled") == "true",
-		"continueOnFail": attr(tc, "failOnError") == "false", "data": "", "steps": []any{}, "keepSession": attr(tc, "keepSession") == "true", "discardOk": attr(tc, "discardOkResults") == "true"}
-	if ms, err := strconv.Atoi(attr(tc, "timeout")); err == nil && ms > 0 {
-		c["timeoutMs"] = ms
-	}
-	for key, tag := range map[string]string{"setupScript": "setupScript", "teardownScript": "tearDownScript"} {
-		if code := rawText(tc, tag); strings.TrimSpace(code) != "" {
-			im.warnf("test case %q has a Groovy %s: imported as a comment; rewrite it in JavaScript (see docs/scripting.md)", attr(tc, "name"), map[string]string{"setupScript": "setup script", "teardownScript": "teardown script"}[key])
-			c[key] = groovyComment(code, "this Groovy "+map[string]string{"setupScript": "setup", "teardownScript": "teardown"}[key]+" script") + "log('TODO: port the SoapUI " + map[string]string{"setupScript": "setup", "teardownScript": "teardown"}[key] + " script');\n"
-		}
-	}
-	for _, lt := range kids(tc, "loadTest") {
-		im.warnf("load test %q of test case %q is not imported: use the request's Load test tab", attr(lt, "name"), attr(tc, "name"))
-	}
-	for _, st := range kids(tc, "securityTest") {
-		im.warnf("security test %q of test case %q is not imported: SoapDeck has no security scans", attr(st, "name"), attr(tc, "name"))
-	}
-	var transfers []*etree.Element
-	var g *group
-	byName := map[string]map[string]any{}
-	if props := im.properties(tc, fmt.Sprintf("test case %q", attr(tc, "name"))); len(props) > 0 {
-		c["steps"] = append(c["steps"].([]any), map[string]any{"id": newID(), "name": "Test case properties", "type": "set", "set": props})
-	}
-	for _, st := range kids(tc, "testStep") {
-		name := attr(st, "name")
-		where := fmt.Sprintf("test step %q in %q", name, attr(tc, "name"))
-		cfg := kid(st, "config")
-		step := map[string]any{"id": newID(), "name": name, "disabled": attr(st, "disabled") == "true"}
-		switch attr(st, "type") {
-		case "request":
-			ifName, opName := text(cfg, "interface"), text(cfg, "operation")
-			grp := byIface[ifName]
-			if grp == nil {
-				im.warnf("%s calls interface %q, which is not in the project: skipped", where, ifName)
-				continue
-			}
-			if g == nil {
-				g = grp
-			}
-			req := kid(cfg, "request")
-			r := im.request(req, grp.ifaces[ifName], opName, grp.actions[ifName+"/"+opName], attr(tc, "name")+" › "+name)
-			im.pendingReqs = append(im.pendingReqs, r)
-			step["type"], step["requestId"] = "request", r["id"]
-			step["assertions"], step["extract"] = im.assertions(req, where), []any{}
-		case "delay":
-			ms, _ := strconv.Atoi(text(cfg, "delay"))
-			step["type"], step["delayMs"] = "delay", ms
-		case "properties":
-			step["type"], step["set"] = "set", im.properties(cfg, where)
-		case "goto", "conditionalgoto":
-			branches := []any{}
-			for _, cond := range kids(cfg, "condition") {
-				target := text(cond, "targetStep")
-				if target == "" {
-					target = text(cond, "target")
-				}
-				xpath := text(cond, "xpath")
-				if xpath == "" {
-					xpath = text(cond, "expression")
-				}
-				if xpath == "" || target == "" {
-					im.warnf("%s: incomplete conditional goto; check the target and XPath", where)
-				}
-				branches = append(branches, map[string]any{"mode": "xpath", "source": text(cond, "sourceStep"), "xpath": im.expand(xpath, where), "target": target})
-			}
-			step["type"], step["branches"] = "goto", branches
-		case "calltestcase", "runTestCase", "runtestcase":
-			id := text(cfg, "targetTestCase")
-			if id == "" {
-				id = attr(cfg, "targetTestCase")
-			}
-			step["type"], step["caseId"], step["set"] = "call", id, im.properties(cfg, where)
-			if returns := kid(cfg, "returnProperties"); returns != nil && len(returns.ChildElements()) > 0 {
-				im.warnf("%s: called cases use local variables; return properties are not copied", where)
-			}
-		case "transfer":
-			transfers = append(transfers, cfg)
-			continue
-		case "groovy":
-			// kept as a disabled JavaScript step, with the Groovy in a comment, so nothing is lost
-			im.warnf("%s is a Groovy script: imported as a disabled Script step with the Groovy in a comment; rewrite it in JavaScript and enable it (see docs/scripting.md)", where)
-			step["type"], step["disabled"] = "script", true
-			step["script"] = groovyComment(rawText(cfg, "script"), "this Groovy step") + "fail('Not ported from Groovy yet');\n"
-		case "mockresponse":
-			// SoapUI waits for one call here; SoapDeck has no waiting step, but the answer fits the mock service
-			im.warnf("%s waits for an incoming call, which SoapDeck test cases cannot do: its response was put on the project's Mock tab instead", where)
-			im.mockSteps = append(im.mockSteps, mockStepService(name, cfg))
-			continue
-		default:
-			im.warnf("%s (type %s) has no SoapDeck equivalent: skipped", where, attr(st, "type"))
-			continue
-		}
-		byName[name] = step
-		c["steps"] = append(c["steps"].([]any), step)
-	}
-	for _, cfg := range transfers {
-		im.transfers(cfg, byName, attr(tc, "name"))
-	}
-	for _, s := range byName {
-		if s["type"] == "goto" {
-			for _, branch := range s["branches"].([]any) {
-				b := branch.(map[string]any)
-				for _, key := range []string{"target", "source"} {
-					if ref := byName[b[key].(string)]; ref != nil {
-						b[key] = ref["id"]
-					}
-				}
-			}
-		}
-	}
-	return c, g
-}
-
-// transfers turns property transfers that read a request step's response with XPath into extractions on that step.
-func (im *importer) transfers(cfg *etree.Element, byName map[string]map[string]any, where string) {
-	for _, t := range kids(cfg, "transfers") {
-		src, srcType := text(t, "sourceStep"), text(t, "sourceType")
-		target := text(t, "targetType")
-		s := byName[src]
-		if s == nil || s["type"] != "request" || srcType != "Response" || target == "" || text(t, "sourcePath") == "" {
-			im.warnf("%s: transfer %q could not be imported (only XPath on an earlier request's response is supported)", where, attr(t, "name"))
-			continue
-		}
-		if target == "Request" && text(t, "targetPath") != "" {
-			dest := byName[text(t, "targetStep")]
-			if dest == nil || dest["type"] != "request" {
-				im.warnf("%s: missing transfer destination", where)
-				continue
-			}
-			key := "transfer_" + newID()
-			s["extract"] = append(s["extract"].([]any), map[string]any{"var": key, "from": "xml", "expr": text(t, "sourcePath")})
-			list, _ := dest["insert"].([]any)
-			dest["insert"] = append(list, map[string]any{"var": key, "path": text(t, "targetPath")})
-			im.warnf("%s: check XML transfer %q; both paths must select a single element", where, attr(t, "name"))
-			continue
-		}
-		s["extract"] = append(s["extract"].([]any), map[string]any{"var": target, "from": "xpath", "expr": cleanXPath(text(t, "sourcePath"))})
+// describe gives a part of the project the description that it had in SoapUI.
+func (im *importer) describe(part map[string]any, e *etree.Element) {
+	if d := kid(e, "description"); d != nil {
+		im.described[d] = true
+		addDescription(part, strings.TrimSpace(d.Text()))
 	}
 }
 
-// groovyComment keeps SoapUI Groovy as a JavaScript block comment above the code that replaces it.
-func groovyComment(code, what string) string {
-	code = strings.ReplaceAll(strings.TrimSpace(code), "*/", "* /")
-	return "/* Imported from SoapUI. SoapDeck does not run Groovy: rewrite " + what + " in JavaScript below.\n" +
-		"   Scripting guide: docs/scripting.md\n\n" + code + "\n*/\n"
+func addDescription(part map[string]any, text string) {
+	if was, _ := part["description"].(string); was != "" && text != "" {
+		text = was + "\n\n" + text
+	}
+	if text != "" {
+		part["description"] = text
+	}
+}
+
+// descriptions says how many of them stay behind.
+func (im *importer) descriptions(root *etree.Element) {
+	n := 0
+	for _, d := range root.FindElements("//description") {
+		if strings.TrimSpace(d.Text()) != "" && !im.described[d] {
+			n++
+		}
+	}
+	if n > 0 {
+		im.warnf("%d description(s) are not imported: they belong to parts that SoapDeck does not have, or has without a description", n)
+	}
 }

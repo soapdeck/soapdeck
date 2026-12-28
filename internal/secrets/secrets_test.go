@@ -26,7 +26,8 @@ func TestSealJSONCoversSecretsOnly(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, s := range []string{"pw1", "t0k", "BEGIN KEY", `"kp"`, "env-secret", `"h"`} {
+	// with quotes or a space, which the sealed text cannot have by chance
+	for _, s := range []string{`"pw1"`, "Bearer t0k", "BEGIN KEY", `"kp"`, "env-secret", `"h"`} {
 		if strings.Contains(string(sealed), s) {
 			t.Errorf("%s left in plain text", s)
 		}

@@ -589,7 +589,7 @@ function renderTreeInner() {
     const n = node(icon('chevron'), `<b>${esc(p.name)}</b>${pp ? ` <span class="badge acc" title="Connection profile: ${esc(pp.name)}">${icon('lock')} ${esc(pp.name)}</span>` : ''}${linkBadge}`, [
       ...(!p.raw ? [['checks', 'WSDL tools: suite, HTML, offline copy and WS-I report', () => wsdlTools(p)]] : []),
       ...(p.raw ? [['plus', 'New raw request', () => newRawRequest(p)]] : [['refresh', 'Reload WSDL', () => { if (reviewSource(p)) loadModel(p, true); }]]), ['folder', 'Project file (save to a folder for git, export, reload)', () => projectFileDialog(p)], ['edit', 'Edit project', () => editProject(p)], ...(ws.workspaces.length > 1 ? [['move', 'Move to another workspace', () => moveProject(p)]] : []), ['trash', 'Remove project', () => { if (confirm(`Remove project "${p.name}"?`)) removeProject(p); }]
-    ], () => { collapsed[p.id] = open; renderTree(); });
+    ], () => { collapsed[p.id] = open; renderTree(); }, tipOf(p));
     n.classList.add('proj'); n.classList.toggle('open', open);
     const lb = n.querySelector('[data-link]'); if (lb) lb.onclick = e => { e.stopPropagation(); projectFileDialog(p); };
     t.append(n);
@@ -617,23 +617,25 @@ function renderTreeInner() {
       }
     } else if (!p.loadError) kids.append(div('tree-note', 'Loading…'));
     if (m && !p.raw) {
-      const run = mockSt[p.id]?.status?.running;
-      const mn = node(icon('flask'), `Mock service${run ? ' <span class="badge ok">running</span>' : ''}`, [], () => openMock(p));
-      if (activeReq === 'mock:' + p.id) mn.classList.add('sel');
-      kids.append(mn);
+      for (const x of mocksOf(p)) {
+        const acts = x.more ? [['trash', 'Delete mock service', () => deleteMock(x)]] : [['plus', 'Add another mock service', () => addMock(p)]];
+        const mn = node(icon('flask') + (mockRuns(x) ? '<i class="live"></i>' : ''), `${esc(mockName(x))}${mockRuns(x) ? ' <span class="badge ok">running</span>' : ''}`, acts, () => openMock(x), tipOf(x.more ? moreMock(p, x.more) : p.mock));
+        if (activeReq === 'mock:' + x.id) mn.classList.add('sel');
+        kids.append(mn);
+      }
     }
     kids.append(div('tree-sec', `<span>Test suites</span>`));
     const sh = kids.lastChild; const addS = document.createElement('button'); addS.className = 'ghost iconbtn'; addS.title = 'New test suite'; addS.innerHTML = icon('plus'); addS.onclick = () => newSuite(p); sh.append(addS);
     if (!(p.suites || []).length) kids.append(div('tree-note', 'No suites yet'));
     for (const su of (p.suites || [])) {
-      const sn = node(icon('checks'), esc(su.name) + ` <span class="badge">${esc(su.cases.length)} case${su.cases.length === 1 ? '' : 's'}</span>`, [['play', 'Run suite', () => runSuite(p, su)], ['copy', 'Duplicate suite', () => duplicateSuite(p, su)], ['trash', 'Delete suite', () => deleteSuite(p, su)]], () => openSuite(su.id));
+      const sn = node(icon('checks'), esc(su.name) + ` <span class="badge">${esc(su.cases.length)} case${su.cases.length === 1 ? '' : 's'}</span>`, [['play', 'Run suite', () => runSuite(p, su)], ['copy', 'Duplicate suite', () => duplicateSuite(p, su)], ['trash', 'Delete suite', () => deleteSuite(p, su)]], () => openSuite(su.id), tipOf(su));
       if (activeReq === 'suite:' + su.id) sn.classList.add('sel');
       kids.append(sn);
     }
     kids.append(div('tree-sec', '<span>Requests</span>'));
     if (!p.requests.length) kids.append(div('tree-note', p.raw ? 'Use + on the project to add one' : 'Click + next to an operation'));
     for (const r of p.requests) {
-      const x = node(icon('file'), esc(r.name), [['copy', 'Duplicate request', () => duplicateReq(p, r)], ['trash', 'Delete request', () => deleteReq(p, r)]], () => openReq(r.id));
+      const x = node(icon('file'), esc(r.name), [['copy', 'Duplicate request', () => duplicateReq(p, r)], ['trash', 'Delete request', () => deleteReq(p, r)]], () => openReq(r.id), tipOf(r));
       if (r.id === activeReq) x.classList.add('sel');
       kids.append(x);
     }
@@ -689,6 +691,7 @@ function reviewSource(p) {
   delete p.sourceReview; save(); return true;
 }
 async function loadModel(p, force) {
+  checkMocks(p);
   if (p.raw) { models[p.id] = { services: [], warnings: [] }; renderTree(); return; }
   if (p.sourceReview) {
     delete models[p.id]; p.loadError = `WSDL not loaded: its address uses your variables (${sourceVars(p)}). Choose Reload WSDL to review it.`; renderTree(); return;
@@ -746,7 +749,8 @@ function duplicateSuite(p, su) {
   p.suites.splice(p.suites.indexOf(su) + 1, 0, d); save(); renderTree(); openSuite(d.id); toast(`Duplicated as "${d.name}"`);
 }
 function removeProject(p) {
-  p.requests.forEach(r => { closeTab(r.id, true); closeTab('load:' + r.id, true); }); closeTab('mock:' + p.id, true); (p.suites || []).forEach(x => closeTab('suite:' + x.id, true)); api('mock/stop', { body: { id: p.id } }).catch(() => { });
+  p.requests.forEach(r => { closeTab(r.id, true); closeTab('load:' + r.id, true); }); (p.suites || []).forEach(x => closeTab('suite:' + x.id, true));
+  for (const x of mocksOf(p)) { closeTab('mock:' + x.id, true); api('mock/stop', { body: { id: x.id } }).catch(() => { }); }
   ws.projects = ws.projects.filter(x => x !== p); save(); renderTree(); renderEditor();
 }
 const projectById = id => ws.projects.find(p => p.id === id);
@@ -787,7 +791,7 @@ function renderTabs() {
   const t = $('#tabs'); t.innerHTML = '';
   for (const id of openTabs) {
     let ic, label;
-    if (id.startsWith('mock:')) { const mp = ws.projects.find(x => 'mock:' + x.id === id); if (!mp) continue; ic = icon('flask') + (mockSt[mp.id]?.status?.running ? '<i class="live"></i>' : ''); label = `<span class="muted">Mock ›</span> ${esc(mp.name)}`; }
+    if (id.startsWith('mock:')) { const x = findMock(id); if (!x) continue; ic = icon('flask') + (mockRuns(x) ? '<i class="live"></i>' : ''); label = `<span class="muted">Mock ›</span> ${esc(x.p.name)}${mocksOf(x.p).length > 1 ? ' › ' + esc(mockName(x)) : ''}`; }
     else if (id.startsWith('suite:')) { const f = findSuite(id.slice(6)); if (!f) continue; ic = icon('checks'); label = esc(f.su.name); }
     else if (id.startsWith('load:')) { const f = loadTarget(id.slice(5)); if (!f) continue; ic = icon('zap'); label = `<span class="muted">Load ›</span> ${esc(f.r.name)}`; }
     else { const f = findReq(id); if (!f) continue; ic = icon('file'); label = `<span class="muted">${esc(f.p.name)} ›</span> ${esc(f.r.name)}`; }
@@ -802,7 +806,7 @@ function renderEditor() {
   const ed = $('#editor');
   if (activeReq && activeReq.startsWith('load:')) { const f = loadTarget(activeReq.slice(5)); if (f) return renderLoad(f.p, f.r, ed, f.su); }
   if (activeReq && activeReq.startsWith('suite:')) { const f = findSuite(activeReq.slice(6)); if (f) return renderSuite(f.p, f.su, ed); }
-  if (activeReq && activeReq.startsWith('mock:')) { const mp = ws.projects.find(x => 'mock:' + x.id === activeReq); if (mp) return renderMock(mp, ed); }
+  if (activeReq && activeReq.startsWith('mock:')) { const x = findMock(activeReq); if (x) return renderMock(x, ed); }
   const f = activeReq && findReq(activeReq);
   if (!f) {
     ed.innerHTML = `<div class="empty"><div class="empty-logo"><img src="/favicon.svg" alt="" width="84" height="84"></div><h2>Welcome to SoapDeck</h2>
@@ -843,7 +847,7 @@ function renderEditor() {
   // request side
   const cnt = n => n ? `<span class="n">${esc(n)}</span>` : '', dot = on => on ? '<span class="dot" title="On"></span>' : '';
   const sc = r.security || {}, secOn = sc.usernameToken || sc.timestamp || sc.addressing || sc.reliable || sc.sign || sc.encrypt || (r.verify || {}).enabled || (r.decrypt || {}).enabled;
-  const tabs = [['body', 'Body'], ['att', 'Attachments', cnt((r.attachments || []).length)], ['headers', 'Headers', cnt(r.headers.filter(h => h.k).length)], ['auth', 'Auth', dot(r.auth && r.auth.type && r.auth.type !== 'none')], ['sec', 'WS-Security', dot(secOn)], ['asrt', 'Assertions', cnt((r.assertions || []).length)]];
+  const tabs = [['body', 'Body'], ['att', 'Attachments', cnt((r.attachments || []).length)], ['headers', 'Headers', cnt(r.headers.filter(h => h.k).length)], ['auth', 'Auth', dot(r.auth && r.auth.type && r.auth.type !== 'none')], ['sec', 'WS-Security', dot(secOn)], ['asrt', 'Assertions', cnt((r.assertions || []).length)], ['desc', 'Description', r.description ? '<span class="dot" title="Has a description"></span>' : '']];
   left.append(subTabs(tabs, u.req, k => { u.req = k; renderEditor(); }));
   const lstrip = div('strip'); lstrip.innerHTML = `<input id="rname" class="name" value="${esc(r.name)}" title="Request name" placeholder="Request name"><span class="sp"></span>`; left.append(lstrip);
   $('#rname', left).oninput = e => { r.name = e.target.value; save(); renderTabs(); renderTree(); };
@@ -866,6 +870,7 @@ function renderEditor() {
   else if (u.req === 'att') attPane(body, r);
   else if (u.req === 'auth') authPane(body, r);
   else if (u.req === 'sec') secPane(body, r);
+  else if (u.req === 'desc') descriptionPane(body, r, 'What this request is for');
   else asrtPane(body, r);
   // response side
   right.id = 'respane'; renderResponse(right, r, u); paintBusy();
@@ -995,6 +1000,24 @@ function kvTable(host, list, onchange, kp = 'Name', vp = 'Value') {
   };
   draw();
 }
+// Descriptions are plain text, for the people who work with a project.
+const tipOf = x => String(x?.description || '').slice(0, 600);
+function descriptionBox(o, placeholder) {
+  const t = document.createElement('textarea'); t.className = 'desc'; t.placeholder = placeholder; t.setAttribute('aria-label', 'Description');
+  t.value = o.description ?? '';
+  t.oninput = () => { if (t.value) o.description = t.value; else delete o.description; save(); };
+  t.onchange = renderTree; // the tooltips
+  return t;
+}
+function descriptionPane(body, o, placeholder) { const t = descriptionBox(o, placeholder); t.classList.add('fill'); body.append(t); }
+// descriptionFold takes a line until there is something to read.
+function descriptionFold(o, placeholder, key) {
+  const d = document.createElement('details'); d.className = 'desc-fold'; d.open = descOpen[key] ?? !!o.description;
+  d.innerHTML = '<summary class="muted">Description</summary>'; d.append(descriptionBox(o, placeholder));
+  d.ontoggle = () => { descOpen[key] = d.open; };
+  return d;
+}
+const descOpen = {}; // what was opened or closed by hand
 function headersPane(body, r) {
   body.innerHTML = `<div class="fold-group"><h4>HTTP headers <span class="muted">Content-Type and SOAPAction come from the SOAP version</span></h4><div id="kv"></div></div>
     <div class="fold-list">${foldHTML('req.opts', 'Request options', '<div id="topts"></div>')}</div>`;
@@ -1243,8 +1266,32 @@ function renderResponse(pane, r, u) {
 function kvRo(o) { return '<table class="kv">' + Object.entries(o || {}).sort().map(([k, v]) => `<tr><td class="muted">${esc(k)}</td><td>${esc(v)}</td></tr>`).join('') + '</table>'; }
 
 // ---------- mock services ----------
-const mockSt = {};  // projectId -> {status, log, sel, open}
-function openMock(p) { const id = 'mock:' + p.id; if (!openTabs.includes(id)) openTabs.push(id); activeReq = id; renderTree(); renderTabs(); renderEditor(); }
+const mockSt = {};  // mock id -> {status, log, sel, open}
+// A project has a mock service of its own, p.mock, and can have more of them in p.mocks, each with an id and a name.
+// mockRef points at one: {p, more, id}. "more" is its id in p.mocks, "id" the one it runs under.
+const mockRef = (p, more) => more ? { p, more, id: p.id + '/' + more } : { p, id: p.id };
+const mocksOf = p => [mockRef(p), ...(p.mocks || []).map(m => mockRef(p, m.id))];
+function checkMocks(p) { // in a project file that was edited by hand, they can be without an id or have the same one
+  if (!p.mocks) return;
+  const seen = new Set();
+  p.mocks = (Array.isArray(p.mocks) ? p.mocks : []).filter(isObj);
+  for (const m of p.mocks) { if (typeof m.id !== 'string' || !m.id || seen.has(m.id)) m.id = uid(); seen.add(m.id); m.tls = isObj(m.tls) ? m.tls : {}; }
+}
+function findMock(tab) { for (const p of ws.projects) for (const x of mocksOf(p)) if ('mock:' + x.id === tab) return x; return null; }
+const mockName = x => String((x.more ? moreMock(x.p, x.more) : x.p.mock)?.name || 'Mock service');
+const mockRuns = x => !!mockSt[x.id]?.status?.running;
+function addMock(p) {
+  const names = mocksOf(p).map(mockName); let n = 2; while (names.includes('Mock service ' + n)) n++;
+  const m = { id: uid(), name: 'Mock service ' + n, ...blankMock() };
+  (p.mocks ??= []).push(m); save(); openMock(mockRef(p, m.id));
+}
+function deleteMock(x) {
+  const m = moreMock(x.p, x.more); if (!m) return;
+  if (mockRuns(x)) stopMock(x).catch(() => { });
+  closeTab('mock:' + x.id, true);
+  removeItem(() => projectById(x.p.id) && (projectById(x.p.id).mocks ??= []), m, quoted(m.name), () => { renderTree(); renderTabs(); renderEditor(); });
+}
+function openMock(x) { const id = 'mock:' + x.id; if (!openTabs.includes(id)) openTabs.push(id); activeReq = id; renderTree(); renderTabs(); renderEditor(); }
 
 // What the user did not set yet is a draft: a value that becomes part of the project (put) once it is changed and saved.
 // Looking at the mock service does not change the project.
@@ -1261,24 +1308,26 @@ function takeDrafts() {
     for (const [path, d] of of) if (JSON.stringify(d.value) !== d.was) { of.delete(path); d.put(p, d.value); }
   }
 }
-const mockOf = p => p.mock || draft(p, 'mock', () => ({ bind: '127.0.0.1', port: 0, path: '/', portKey: '', tls: { enabled: false, requireClientCert: false }, ops: {} }), (p, v) => { p.mock = p.mock || v; });
-const ownMock = p => p.mock || (p.mock = mockOf(p));
-const mockPart = (p, key, make) => mockOf(p)[key] || draft(p, 'mock.' + key, make, (p, v) => { ownMock(p)[key] = v; });
-function mockOps(p) {
-  const m = models[p.id], mk = mockOf(p);
+const blankMock = () => ({ bind: '127.0.0.1', port: 0, path: '/', portKey: '', tls: { enabled: false, requireClientCert: false }, ops: {} });
+const moreMock = (p, id) => (p.mocks || []).find(m => m.id === id);
+const mockOf = x => x.more ? moreMock(x.p, x.more) || blankMock() : x.p.mock || draft(x.p, 'mock', blankMock, (p, v) => { p.mock = p.mock || v; });
+const ownMock = (p, more) => more ? moreMock(p, more) || {} : p.mock || (p.mock = mockOf(mockRef(p))); // {}: it was deleted
+const mockPart = (x, key, make) => mockOf(x)[key] || draft(x.p, `mock.${x.more || ''}.${key}`, make, (p, v) => { ownMock(p, x.more)[key] = v; });
+function mockOps(x) {
+  const m = models[x.p.id], mk = mockOf(x);
   const ports = (m.services || []).flatMap(s => (s.ports || []).map(pt => ({ pt, key: `${s.name}/${pt.name}` })));
   const sel = ports.find(x => x.key === mk.portKey) || ports[0];
   const ops = (sel ? (sel.pt.operations || []) : []).map(op => {
     const key = `${sel.key}/${op.name}`;
-    const st = (mk.ops || {})[key] || draft(p, 'op ' + key, () => ({ dispatch: 'match', responses: [{ name: 'Response 1', body: op.oneWay ? '' : op.response, status: op.oneWay ? 202 : 200, delayMs: 0, matchType: '', matchValue: '' }] }), (p, v) => { const mk = ownMock(p); (mk.ops = mk.ops || {})[key] = v; });
+    const st = (mk.ops || {})[key] || draft(x.p, `op ${x.more || ''} ${key}`, () => ({ dispatch: 'match', responses: [{ name: 'Response 1', body: op.oneWay ? '' : op.response, status: op.oneWay ? 202 : 200, delayMs: 0, matchType: '', matchValue: '' }] }), (p, v) => { const mk = ownMock(p, x.more); (mk.ops = mk.ops || {})[key] = v; });
     return { op, key, st };
   });
   return { ports, ops, sel };
 }
-function mockConfig(p) {
-  const { ops } = mockOps(p), mk = mockOf(p);
+function mockConfig(x) {
+  const { ops } = mockOps(x), mk = mockOf(x);
   return {
-    id: p.id, bind: mk.bind || '127.0.0.1', port: +mk.port || 0, path: mk.path || '/', tls: mk.tls,
+    id: x.id, project: x.p.id, name: mockName(x), bind: mk.bind || '127.0.0.1', port: +mk.port || 0, path: mk.path || '/', tls: mk.tls,
     sign: (() => { const m = mk.sign; if (!m) return undefined; const sg = !!m.enabled && (!!m.signBody || !!m.signTimestamp), en = !!m.encrypt;
       if (!sg && !en) return undefined;
       return { ...m, sign: sg, timestamp: !!m.enabled && !!m.signTimestamp, signBody: sg && !!m.signBody, signTimestamp: sg && !!m.signTimestamp, encrypt: en, encryptBody: en, encryptFirst: false }; })(),
@@ -1286,55 +1335,59 @@ function mockConfig(p) {
     routes: ops.map(({ op, key, st }) => ({ opKey: key, action: op.action, inputNs: op.inputNs, inputName: op.inputName, dispatch: st.dispatch, expression: st.expression, defaultResponse: st.defaultResponse, responses: st.responses.map(r => ({ ...r, status: +r.status || 200, delayMs: +r.delayMs || 0 })) })),
   };
 }
-let mockPushT;
-function mockChanged(p) {
-  if (p.mock?.portKey && models[p.id]) { const { sel } = mockOps(p); if (sel) p.mock.portKey = sel.key; } // renamed in the WSDL: the one on the page
+const mockPushT = {};
+function mockChanged(x) {
+  const mk = x.more ? moreMock(x.p, x.more) : x.p.mock;
+  if (mk?.portKey && models[x.p.id]) { const { sel } = mockOps(x); if (sel) mk.portKey = sel.key; } // renamed in the WSDL: the one on the page
   save();
-  if (mockSt[p.id]?.status?.running) { clearTimeout(mockPushT); mockPushT = setTimeout(() => startMock(p, true), 400); }
+  if (mockRuns(x)) { clearTimeout(mockPushT[x.id]); mockPushT[x.id] = setTimeout(() => { if (mockRuns(x) && (!x.more || moreMock(x.p, x.more))) startMock(x, true); }, 400); }
 }
-async function startMock(p, hot) {
-  const st = mockSt[p.id] = mockSt[p.id] || { status: {}, log: [] };
+async function startMock(x, hot) {
+  const st = mockSt[x.id] = mockSt[x.id] || { status: {}, log: [] };
   const url = st.status.url;
-  try { st.status = await api('mock/start', { body: mockConfig(p) }); pollMock(p); if (!hot || st.status.url !== url) toast('Mock listening on ' + st.status.url); }
+  try { st.status = await api('mock/start', { body: mockConfig(x) }); pollMock(x); if (!hot || st.status.url !== url) toast('Mock listening on ' + st.status.url); }
   catch (e) { toast('Mock: ' + e.message, true); }
-  renderTree(); renderTabs(); if ((!hot || st.status.url !== url) && activeReq === 'mock:' + p.id) renderEditor();
+  renderTree(); renderTabs(); if ((!hot || st.status.url !== url) && activeReq === 'mock:' + x.id) renderEditor();
 }
-async function stopMock(p) {
-  const st = mockSt[p.id] = mockSt[p.id] || { status: {}, log: [] };
-  st.status = await api('mock/stop', { body: { id: p.id } });
-  renderTree(); renderTabs(); if (activeReq === 'mock:' + p.id) renderEditor();
+async function stopMock(x) {
+  const st = mockSt[x.id] = mockSt[x.id] || { status: {}, log: [] };
+  st.status = await api('mock/stop', { body: { id: x.id } });
+  renderTree(); renderTabs(); if (activeReq === 'mock:' + x.id) renderEditor();
 }
-function pollMock(p) {
-  const st = mockSt[p.id]; if (st.timer) return;
+function pollMock(x) {
+  const st = mockSt[x.id]; if (st.timer) return;
   st.timer = setInterval(async () => {
     if (!st.status.running) { clearInterval(st.timer); st.timer = 0; return; }
-    try { const r = await api('mock/status?id=' + encodeURIComponent(p.id)); st.log = r.log; st.status = r.status; if (activeReq === 'mock:' + p.id) renderMockLog(p, true); } catch (e) { }
+    try { const r = await api('mock/status?id=' + encodeURIComponent(x.id)); st.log = r.log; st.status = r.status; if (activeReq === 'mock:' + x.id) renderMockLog(x, true); } catch (e) { }
   }, 1200);
 }
 
 const SOAP_FAULT = { '1.1': '<soapenv:Envelope xmlns:soapenv="http://schemas.xmlsoap.org/soap/envelope/">\n  <soapenv:Body>\n    <soapenv:Fault>\n      <faultcode>soapenv:Server</faultcode>\n      <faultstring>Simulated failure</faultstring>\n    </soapenv:Fault>\n  </soapenv:Body>\n</soapenv:Envelope>',
   '1.2': '<soapenv:Envelope xmlns:soapenv="http://www.w3.org/2003/05/soap-envelope">\n  <soapenv:Body>\n    <soapenv:Fault>\n      <soapenv:Code><soapenv:Value>soapenv:Receiver</soapenv:Value></soapenv:Code>\n      <soapenv:Reason><soapenv:Text xml:lang="en">Simulated failure</soapenv:Text></soapenv:Reason>\n    </soapenv:Fault>\n  </soapenv:Body>\n</soapenv:Envelope>' };
 
-function renderMock(p, ed) {
-  if (!models[p.id]) { ed.innerHTML = '<div class="empty">Loading WSDL…</div>'; return; }
-  const { ports, ops, sel } = mockOps(p);
-  const st = mockSt[p.id] = mockSt[p.id] || { status: {}, log: [] };
-  const mk = mockOf(p), run = !!st.status.running;
+function renderMock(x, ed) {
+  if (!models[x.p.id]) { ed.innerHTML = '<div class="empty">Loading WSDL…</div>'; return; }
+  const { ports, ops, sel } = mockOps(x);
+  const st = mockSt[x.id] = mockSt[x.id] || { status: {}, log: [] };
+  const mk = mockOf(x), run = !!st.status.running;
   if (!st.sel || !ops.find(o => o.key === st.sel.key)) st.sel = ops[0] ? { key: ops[0].key, i: 0 } : null;
   ed.innerHTML = '';
-  const bar = div('urlbar');
+  const bar = div('urlbar mock-bar');
   bar.innerHTML = `<span class="pill ${run ? 'g' : 'y'}">${run ? 'Running' : 'Stopped'}</span>
-    <select id="mport" style="width:auto" title="Which port's operations to mock">${ports.map(x => `<option value="${esc(x.key)}">${esc(x.key)} (SOAP ${x.pt.soapVersion})</option>`).join('')}</select>
+    <input id="mname" aria-label="Name" title="Name of this mock service" placeholder="Mock service">
+    <select id="mport" style="width:auto" title="Which port's operations to mock">${ports.map(o => `<option value="${esc(o.key)}">${esc(o.key)} (SOAP ${o.pt.soapVersion})</option>`).join('')}</select>
     <span class="addr" title="Address the mock listens on"><input id="mbind" aria-label="Bind address" title="Bind address. 0.0.0.0 makes the mock reachable from the network."><span>:</span><input id="mport2" type="number" aria-label="Port" placeholder="0" title="Port. 0 picks a free one."><input id="mpath" aria-label="Path" title="URL path"></span>
     <label class="check"><input type="checkbox" id="mtls"> HTTPS</label>
     <button id="mtog" class="${run ? 'danger' : 'primary'}">${run ? icon('stop') + ' Stop' : icon('play') + ' Start'}</button>`;
   ed.append(bar);
-  $('#mport', bar).value = sel?.key || ''; $('#mport', bar).onchange = e => { mk.portKey = e.target.value; st.sel = null; mockChanged(p); renderEditor(); };
+  $('#mport', bar).value = sel?.key || ''; $('#mport', bar).onchange = e => { mk.portKey = e.target.value; st.sel = null; mockChanged(x); renderEditor(); };
+  $('#mname', bar).value = mk.name || ''; $('#mname', bar).oninput = e => { mk.name = e.target.value; save(); renderTree(); renderTabs(); };
+  $('#mname', bar).addEventListener('change', () => mockChanged(x));
   bind(bar, mk, { mbind: 'bind', mport2: 'port', mpath: 'path' });
   for (const id of ['mbind', 'mport2']) $('#' + id, bar).addEventListener('change', () => { if (run) toast('Bind/port changes apply after restart'); });
-  $('#mpath', bar).addEventListener('change', () => mockChanged(p));
+  $('#mpath', bar).addEventListener('change', () => mockChanged(x));
   $('#mtls', bar).checked = !!mk.tls.enabled; $('#mtls', bar).onchange = e => { mk.tls.enabled = e.target.checked; save(); renderEditor(); };
-  $('#mtog', bar).onclick = () => run ? stopMock(p) : startMock(p);
+  $('#mtog', bar).onclick = () => run ? stopMock(x) : startMock(x);
 
   const info = div('stat');
   if (run) info.innerHTML = `<span>Endpoint:</span> <code>${esc(st.status.url)}</code> <button class="small ghost" id="mcopy">Copy</button> <span class="muted">WSDL: add <code>?wsdl</code></span>${st.status.selfSigned ? ' <button class="small ghost" id="mcert" title="Add as extra CA in a connection profile to trust this mock">Copy self-signed cert (PEM)</button>' : ''}`;
@@ -1357,7 +1410,7 @@ function renderMock(p, ed) {
     const os = o.st;
     os.responses.push(fault ? { name: 'Fault', body: SOAP_FAULT[sel.pt.soapVersion], status: 500, delayMs: 0, matchType: 'contains', matchValue: '' }
       : { name: 'Response ' + (os.responses.length + 1), body: o.op.response, status: 200, delayMs: 0, matchType: 'contains', matchValue: '' });
-    st.sel = { key: o.key, i: os.responses.length - 1 }; st.open[o.key] = true; mockChanged(p); renderEditor();
+    st.sel = { key: o.key, i: os.responses.length - 1 }; st.open[o.key] = true; mockChanged(x); renderEditor();
   };
   const listEl = div('mo-list');
   if (ops.length > 6) {
@@ -1408,10 +1461,10 @@ function renderMock(p, ed) {
   // response editor
   const cur = st.sel && ops.find(o => o.key === st.sel.key);
   const resp = cur && cur.st.responses[st.sel.i];
-  const sign = mockPart(p, 'sign', () => ({ keyRef: 'bst' })), dec = mockPart(p, 'decrypt', () => ({}));
+  const sign = mockPart(x, 'sign', () => ({ keyRef: 'bst' })), dec = mockPart(x, 'decrypt', () => ({}));
   const secOn = mk.tls.enabled || sign.enabled || dec.enabled || sign.encrypt;
   st.tab = st.tab || 'resp';
-  right.append(subTabs([['resp', resp ? resp.name : 'Response'], ['sec', 'Security', secOn ? '<span class="dot" title="On"></span>' : '']], st.tab, k => { st.tab = k; renderEditor(); }));
+  right.append(subTabs([['resp', resp ? resp.name : 'Response'], ['sec', 'Security', secOn ? '<span class="dot" title="On"></span>' : ''], ['desc', 'Description', mk.description ? '<span class="dot" title="Has a description"></span>' : '']], st.tab, k => { st.tab = k; renderEditor(); }));
   if (st.tab === 'sec') {
     const sb = div('body'); right.append(sb);
     const restart = () => { if (run) toast('TLS changes apply after restart'); };
@@ -1437,7 +1490,7 @@ function renderMock(p, ed) {
     bind(sb, dec, { mde: 'enabled', mdc: 'certFile', mdk: 'keyFile', mdkp: 'keyPassword' });
     for (const id of ['mtls2', 'tc', 'tk', 'trq', 'tca']) $('#' + id, sb).addEventListener('change', restart);
     $('#mtls2', sb).addEventListener('change', () => { const c = $('#mtls', bar); if (c) c.checked = mk.tls.enabled; });
-    for (const id of ['mse', 'msb', 'mst', 'mscf', 'mskf', 'msk', 'mde', 'mdc', 'mdk', 'men', 'mec']) $('#' + id, sb).addEventListener('change', () => mockChanged(p));
+    for (const id of ['mse', 'msb', 'mst', 'mscf', 'mskf', 'msk', 'mde', 'mdc', 'mdk', 'men', 'mec']) $('#' + id, sb).addEventListener('change', () => mockChanged(x));
     $('#mse', sb).addEventListener('change', e => { if (e.target.checked && sign.signBody === undefined) { sign.signBody = true; $('#msb', sb).checked = true; save(); } });
     const fn = x => x ? x.split(/[\\/]/).pop() : '';
     wireFolds(sb, {
@@ -1447,6 +1500,7 @@ function renderMock(p, ed) {
       'mock.enc': on => on ? (fn(sign.encryptCertFile) || 'no client certificate') : 'Off',
     });
   }
+  else if (st.tab === 'desc') { const b = div('body'); right.append(b); descriptionPane(b, mk, 'What this mock service is for'); }
   else if (!resp) { right.append(div('empty', 'Select a response.')); }
   else {
     const os = cur.st;
@@ -1455,41 +1509,41 @@ function renderMock(p, ed) {
       <label>Name</label><input id="rn"><label>HTTP status</label><input id="rs" type="number" min="200" max="599">
       <label>Delay (ms)</label><input id="rd" type="number"><label title="How the mock picks a response for this operation">Dispatch</label><select id="dp"><option value="match">first matching response</option><option value="sequence">round-robin</option><option value="xpath">XPath → name</option><option value="script">JavaScript → name</option></select>
       ${os.dispatch === 'match' ? `<label>Use when</label><select id="mt"><option value="">always</option><option value="contains">request contains text</option><option value="regex">request matches regex</option><option value="element">request has element</option><option value="xpath">XPath equals</option></select><input id="mv" placeholder="value">${resp.matchType === 'xpath' ? '<input id="expected" placeholder="Expected result">' : '<span></span>'}` : ''}
-      ${['xpath','script'].includes(os.dispatch) ? `<label>Response name</label><textarea style="grid-column:span 3;height:65px" id="expression" spellcheck="false" placeholder="${os.dispatch === 'script' ? `return xpath('//*:Type') === 'A' ? 'First' : 'Other';` : '//*:ResponseName'}"></textarea><label>Fallback</label><select id="fallback"><option value="">Fault</option>${os.responses.map(x=>`<option>${esc(x.name)}</option>`).join('')}</select><span></span><span></span>` : ''}
+      ${['xpath','script'].includes(os.dispatch) ? `<label>Response name</label><textarea style="grid-column:span 3;height:65px" id="expression" spellcheck="false" placeholder="${os.dispatch === 'script' ? `return xpath('//*:Type') === 'A' ? 'First' : 'Other';` : '//*:ResponseName'}"></textarea><label>Fallback</label><select id="fallback"><option value="">Fault</option>${os.responses.map(o => `<option>${esc(o.name)}</option>`).join('')}</select><span></span><span></span>` : ''}
       <label>Packaging</label><select id="rpk"><option value="">plain XML</option><option value="mtom">MTOM / XOP</option><option value="swa">SwA</option></select><label>Attachments</label><div id="ratt"></div>
       </div><div style="margin-top:8px;display:flex;gap:6px"><button id="fmt" class="ghost small">Format</button><button id="rst" class="ghost small">Reset to sample</button><button id="del" class="ghost small danger">Delete response</button>
       ${os.dispatch === 'match' ? '<span class="muted">Conditions are tried top to bottom. A response used “always” answers when none of them fits.</span>' : ''}</div>`;
     right.append(head);
     bind(head, resp, { rn: 'name', rs: 'status', rd: 'delayMs', mt: 'matchType', mv: 'matchValue', expected:'expected', rpk: 'packaging' });
-    attachEditor($('#ratt', head), resp, () => mockChanged(p)); bind(head, os, { dp: 'dispatch', expression:'expression', fallback:'defaultResponse' });
-    for (const id of ['rn', 'rs', 'rd', 'mt', 'mv', 'dp', 'rpk','expected','expression','fallback']) $('#' + id, head)?.addEventListener('change', () => { mockChanged(p); if (['rn','rs','dp','mt'].includes(id)) renderEditor(); });
+    attachEditor($('#ratt', head), resp, () => mockChanged(x)); bind(head, os, { dp: 'dispatch', expression:'expression', fallback:'defaultResponse' });
+    for (const id of ['rn', 'rs', 'rd', 'mt', 'mv', 'dp', 'rpk','expected','expression','fallback']) $('#' + id, head)?.addEventListener('change', () => { mockChanged(x); if (['rn','rs','dp','mt'].includes(id)) renderEditor(); });
     const bd = div('body flush'); right.append(bd);
-    const xe = xmlEditor(bd, resp.body, v => { resp.body = v; mockChanged(p); });
-    $('#fmt', head).onclick = () => { resp.body = prettyXml(resp.body); xe.set(resp.body); mockChanged(p); };
-    $('#rst', head).onclick = () => { resp.body = cur.op.response; xe.set(resp.body); mockChanged(p); };
-    $('#del', head).onclick = () => { os.responses.splice(st.sel.i, 1); if (!os.responses.length) os.responses.push({ name: 'Response 1', body: cur.op.response, status: 200, delayMs: 0, matchType: '', matchValue: '' }); st.sel.i = 0; mockChanged(p); renderEditor(); };
+    const xe = xmlEditor(bd, resp.body, v => { resp.body = v; mockChanged(x); });
+    $('#fmt', head).onclick = () => { resp.body = prettyXml(resp.body); xe.set(resp.body); mockChanged(x); };
+    $('#rst', head).onclick = () => { resp.body = cur.op.response; xe.set(resp.body); mockChanged(x); };
+    $('#del', head).onclick = () => { os.responses.splice(st.sel.i, 1); if (!os.responses.length) os.responses.push({ name: 'Response 1', body: cur.op.response, status: 200, delayMs: 0, matchType: '', matchValue: '' }); st.sel.i = 0; mockChanged(x); renderEditor(); };
   }
   const lg = div('mocklog'); lg.id = 'mlog'; lg.style.cssText = 'height:210px;border-top:1px solid var(--line);display:flex;flex-direction:column;min-height:0';
-  ed.append(lg); renderMockLog(p);
+  ed.append(lg); renderMockLog(x);
 }
 
-function renderMockLog(p, polled) {
+function renderMockLog(x, polled) {
   const lg = $('#mlog'); if (!lg) return;
-  const st = mockSt[p.id], sel = getSelection(), text = JSON.stringify(st.log);
+  const st = mockSt[x.id], sel = getSelection(), text = JSON.stringify(st.log);
   // the text someone is selecting, to copy it, stays as it is
   if (polled && (lg.shown === text || (!sel.isCollapsed && lg.contains(sel.anchorNode)))) return;
   lg.shown = text;
   const keep = lg.querySelector('.body')?.scrollTop || 0;
   lg.innerHTML = '';
   lg.append(subTabs([['x', `Request log (${st.log.length})`]], 'x', () => { }, '<button class="ghost small" id="lclr">Clear</button>'));
-  $('#lclr', lg).onclick = async () => { await api('mock/status?id=' + encodeURIComponent(p.id), { method: 'DELETE' }); st.log = []; renderMockLog(p); };
+  $('#lclr', lg).onclick = async () => { await api('mock/status?id=' + encodeURIComponent(x.id), { method: 'DELETE' }); st.log = []; renderMockLog(x); };
   const b = div('body'); lg.append(b);
   if (!st.log.length) b.innerHTML = '<div class="muted">No requests received yet.</div>';
   for (const e of st.log) {
     const k = e.time + e.remote;
     const row = div('node'); row.style.cssText = 'font-family:var(--mono);font-size:12px;gap:12px';
     row.innerHTML = `<span class="muted">${esc(e.time)}</span><span class="${e.status < 300 ? 'ok' : 'err'}">${e.status}</span><span>${esc(e.operation || '(unmatched)')}</span><span class="muted">→ ${esc(e.response || '—')}</span><span class="muted">${e.durationMs}ms</span>${e.parts && e.parts.length ? `<span title="${e.parts.map(p => esc(p.contentId) + ' ' + p.size + 'B').join(', ')}">📎 ${e.parts.length}</span>` : ''}${e.clientCn ? `<span class="ok" title="client certificate">🔒 ${esc(e.clientCn)}</span>` : ''}`;
-    row.onclick = () => { st.openEntry = st.openEntry === k ? null : k; renderMockLog(p); };
+    row.onclick = () => { st.openEntry = st.openEntry === k ? null : k; renderMockLog(x); };
     b.append(row);
     if (st.openEntry === k) {
       const d = div(''); d.style.cssText = 'display:grid;grid-template-columns:1fr 1fr;gap:10px;margin:4px 0 10px';
@@ -1598,8 +1652,9 @@ function renderSuite(p, su, ed) {
   // --- cases
   left.append(subTabs([['x', 'Test cases']], 'x', () => { }));
   const lb = div('body'); left.append(lb);
+  lb.append(descriptionFold(su, 'What this suite tests', su.id));
   su.cases.forEach((c, i) => {
-    const n = node(`<input type="checkbox" ${c.disabled ? '' : 'checked'} style="width:auto" title="Enabled">`, esc(c.name) + (c.data ? ' <span class="badge">data</span>' : ''), [['▶', 'Run this case', () => runSuite(p, su, c.id)], ['↑', 'Move up', () => { if (i) { [su.cases[i - 1], su.cases[i]] = [su.cases[i], su.cases[i - 1]]; save(); renderEditor(); } }], ['⧉', 'Duplicate case', () => { const d = cloneCase(c); d.name = copyName(c.name, su.cases.map(x => x.name)); su.cases.splice(i + 1, 0, d); st.selCase = d.id; save(); renderEditor(); }], ['✕', 'Delete case', () => removeItem(() => findSuite(su.id)?.su.cases, c, quoted(c.name), renderEditor)]], () => { st.selCase = c.id; st.selStep = null; renderEditor(); });
+    const n = node(`<input type="checkbox" ${c.disabled ? '' : 'checked'} style="width:auto" title="Enabled">`, esc(c.name) + (c.data ? ' <span class="badge">data</span>' : ''), [['▶', 'Run this case', () => runSuite(p, su, c.id)], ['↑', 'Move up', () => { if (i) { [su.cases[i - 1], su.cases[i]] = [su.cases[i], su.cases[i - 1]]; save(); renderEditor(); } }], ['⧉', 'Duplicate case', () => { const d = cloneCase(c); d.name = copyName(c.name, su.cases.map(x => x.name)); su.cases.splice(i + 1, 0, d); st.selCase = d.id; save(); renderEditor(); }], ['✕', 'Delete case', () => removeItem(() => findSuite(su.id)?.su.cases, c, quoted(c.name), renderEditor)]], () => { st.selCase = c.id; st.selStep = null; renderEditor(); }, tipOf(c));
     if (c.id === st.selCase) n.classList.add('sel');
     n.querySelector('input').onclick = e => { e.stopPropagation(); c.disabled = !e.target.checked; save(); };
     lb.append(n);
@@ -1616,6 +1671,7 @@ function renderSuite(p, su, ed) {
     $('#cname', right).oninput = e => { cs.name = e.target.value; save(); };
     rb.innerHTML = `<div class="check" style="margin-bottom:8px"><input type="checkbox" id="cof"> continue after a failed step</div>
       <details ${cs.data ? 'open' : ''} style="margin-bottom:10px"><summary class="muted">Data-driven: CSV rows (header row = variable names; the case runs once per row)</summary><textarea id="cdata" style="height:80px;margin-top:6px" placeholder="user,amount&#10;alice,10&#10;bob,25"></textarea></details><div id="steps"></div>`;
+    rb.prepend(descriptionFold(cs, 'What this case checks, and what counts as success', cs.id));
     $('#steps',rb).insertAdjacentHTML('beforebegin', `<div class="cg-tools"><label class="check"><input type="checkbox" id="session">Keep HTTP session</label><label class="inline">Case timeout (ms)<input id="deadline" type="number" min="0" placeholder="Off" style="width:100px"></label><label class="check"><input id="discard" type="checkbox">Hide successful step details</label></div>`);
     bind(rb, cs, { cof: 'continueOnFail', cdata: 'data', session:'keepSession',deadline:'timeoutMs',discard:'discardOk' });
     const scripts = document.createElement('details'); scripts.className = 'case-scripts'; scripts.open = !!(cs.setupScript || cs.teardownScript);
@@ -1643,7 +1699,7 @@ function renderSteps(p, su, cs, st, host) {
     const label = s.type === 'callback' ? 'Wait for callback' : s.type === 'goto' ? '↪ Conditional goto' : s.type === 'call' ? `Run case: ${esc(su.cases.find(x => x.id === s.caseId)?.name || 'choose a case')}` : s.type === 'delay' ? `⏱ Delay ${esc(s.delayMs || 0)} ms` : s.type === 'set' ? '≔ Set variables' : s.type === 'script' ? `<span class="badge acc">JS</span> ${esc(s.name || 'Script')}` : `✉ ${esc(s.name || reqName(s.requestId))}`;
     const n = node(`<input type="checkbox" ${s.disabled ? '' : 'checked'} style="width:auto">`, label + (s.extract && s.extract.length ? ` <span class="badge">${esc(s.extract.length)} extract</span>` : ''),
       [['↑', 'Up', () => { if (i) { [cs.steps[i - 1], cs.steps[i]] = [cs.steps[i], cs.steps[i - 1]]; save(); renderEditor(); } }], ['↓', 'Down', () => { if (i < cs.steps.length - 1) { [cs.steps[i + 1], cs.steps[i]] = [cs.steps[i], cs.steps[i + 1]]; save(); renderEditor(); } }], ['✕', 'Remove', () => removeItem(() => findSuite(su.id)?.su.cases.find(x => x.id === cs.id)?.steps, s, 'the step', renderEditor)]],
-      () => { st.selStep = st.selStep === s.id ? null : s.id; renderEditor(); });
+      () => { st.selStep = st.selStep === s.id ? null : s.id; renderEditor(); }, tipOf(s));
     n.querySelector('input').onclick = e => { e.stopPropagation(); s.disabled = !e.target.checked; save(); };
     if (s.id === st.selStep) n.classList.add('sel');
     host.append(n);
@@ -1698,6 +1754,7 @@ function renderSteps(p, su, cs, st, host) {
       ed.innerHTML = '<div class="grid2" style="grid-template-columns:110px 1fr"><label>Delay (ms)</label><input id="dl" type="number"></div>'; bind(ed, s, { dl: 'delayMs' });
       $('#dl', ed).addEventListener('change', () => renderEditor());
     } else { s.set = s.set || []; ed.innerHTML = '<div class="muted" style="margin-bottom:6px">Variables (values may use ${...} and built-ins like ${=uuid})</div><div id="kv"></div>'; kvTable($('#kv', ed), s.set, save, 'variable', 'value'); }
+    ed.append(descriptionFold(s, 'What this step does', s.id));
     host.append(ed);
   });
   const add = div(''); add.style.marginTop = '8px';
@@ -2181,12 +2238,13 @@ function wireUpload(c) {
 
 // typed holds what is in the fields when the dialog comes back from the connection profiles. The project itself only
 // changes with Save.
+const setDescription = (o, text) => { if (text.trim()) o.description = text; else delete o.description; };
 function editProject(p, forceNew, typed) {
   const isNew = !p || !!forceNew;
   p = p || { id: uid(), name: '', source: '', profileId: '', requests: [] };
-  if (p.raw) return modal(`<h3>Edit raw project</h3><div class="grid2">${field('Name', '<input id="n">')}${field('Connection profile', '<select id="pr"></select>')}</div><p class="muted">Applies TLS / mTLS / proxy settings to every request in this project, including suites and load tests.</p><div class="row"><button id="cancel">Cancel</button><button id="ok" class="primary">Save</button></div>`, c => {
-    $('#n', c).value = p.name; $('#pr', c).innerHTML = profileOptions(p.profileId); $('#cancel', c).onclick = closeModal;
-    $('#ok', c).onclick = () => { p.name = $('#n', c).value.trim() || p.name; p.profileId = $('#pr', c).value; save(); closeModal(); renderTree(); };
+  if (p.raw) return modal(`<h3>Edit raw project</h3><div class="grid2">${field('Name', '<input id="n">')}${field('Connection profile', '<select id="pr"></select>')}${field('Description', '<textarea id="pd" class="desc" placeholder="What this project is for"></textarea>')}</div><p class="muted">Applies TLS / mTLS / proxy settings to every request in this project, including suites and load tests.</p><div class="row"><button id="cancel">Cancel</button><button id="ok" class="primary">Save</button></div>`, c => {
+    $('#n', c).value = p.name; $('#pd', c).value = p.description ?? ''; $('#pr', c).innerHTML = profileOptions(p.profileId); $('#cancel', c).onclick = closeModal;
+    $('#ok', c).onclick = () => { p.name = $('#n', c).value.trim() || p.name; p.profileId = $('#pr', c).value; setDescription(p, $('#pd', c).value); save(); closeModal(); renderTree(); };
   });
   modal(`<h3>${isNew ? 'Add WSDL' : 'Edit project'}</h3>${isNew ? '<p class="muted" style="margin-top:-6px">Have a project already? <a href="#" id="impLink">Import a SoapDeck project folder or file, or a SoapUI project…</a></p>' : ''}<div class="grid2">
     ${field('Name', '<input id="n" placeholder="My service">')}
@@ -2194,16 +2252,18 @@ function editProject(p, forceNew, typed) {
     ${field('…or upload', '<div id="drop" class="dropzone"><button id="bf" type="button">Choose file(s)…</button> <button id="bd" type="button">Choose folder…</button> <span class="muted" id="upnote">or drop WSDL / XSD files here</span><select id="mainsel" style="display:none;margin-top:6px"></select></div>')}
     ${field('Connection profile', '<div style="display:flex;gap:8px"><select id="pr" style="flex:1"></select><button id="mp" type="button">Manage…</button></div>')}
     ${field('…or paste WSDL XML', '<textarea id="x" placeholder="&lt;wsdl:definitions …"></textarea>')}
+    ${isNew ? '' : field('Description', '<textarea id="pd" class="desc" placeholder="What this project is for"></textarea>')}
     </div><p class="muted">The connection profile holds the client certificate (mTLS), trusted CAs and proxy. It is used to load the WSDL and for every request in this project; a single request can pick a different one from the selector next to its URL.</p>
     <div class="row"><button id="cancel">Cancel</button><button id="ok" class="primary">${isNew ? 'Load' : 'Save'}</button></div>`, c => {
-    const now = { name: p.name, source: p.source || '', profileId: p.profileId, ...typed }, pasted = now.source.trim().startsWith('<');
+    const now = { name: p.name, source: p.source || '', profileId: p.profileId, description: p.description ?? '', ...typed }, pasted = now.source.trim().startsWith('<');
     $('#n', c).value = now.name; $('#s', c).value = pasted ? '' : now.source; $('#x', c).value = pasted ? now.source : ''; $('#pr', c).innerHTML = profileOptions(now.profileId);
+    if (!isNew) $('#pd', c).value = now.description;
     $('#cancel', c).onclick = closeModal;
     if ($('#impLink', c)) $('#impLink', c).onclick = e => { e.preventDefault(); importProject(); };
     wireUpload(c);
     $('#mp', c).onclick = () => { // keep what was typed, manage profiles, then come back to this dialog
       const x = $('#x', c).value.trim(), s = $('#s', c).value.trim();
-      const typed = { name: $('#n', c).value.trim(), source: x || s, profileId: $('#pr', c).value };
+      const typed = { name: $('#n', c).value.trim(), source: x || s, profileId: $('#pr', c).value, description: $('#pd', c)?.value ?? '' };
       editProfiles({ id: typed.profileId, url: /^https?:/i.test(s) ? s : '', onDone: id => editProject(p, isNew, { ...typed, profileId: id || (ws.profiles.some(x => x.id === typed.profileId) ? typed.profileId : '') }) });
     };
     $('#ok', c).onclick = () => {
@@ -2212,6 +2272,7 @@ function editProject(p, forceNew, typed) {
       const was = { name: p.name, source: p.source, profileId: p.profileId };
       p.source = x || s; p.name = $('#n', c).value.trim() || (x ? 'Pasted WSDL' : s.split(/[\\/]/).pop().replace(/\?.*$/, '')) || 'Project'; p.profileId = $('#pr', c).value;
       if (!reviewSource(p)) { Object.assign(p, was); return; }
+      if (!isNew) setDescription(p, $('#pd', c).value);
       if (isNew) { p.workspace = curWs(); ws.projects.push(p); } save(); closeModal(); loadModel(p, true);
     };
   });
@@ -2243,7 +2304,7 @@ async function reloadProject(p, agreed) {
     const i = ws.projects.indexOf(p); if (i < 0) return closeModal();
     const np = { requests: [], suites: [], ...r.project };
     (r.profiles || []).forEach(pr => { if (!ws.profiles.find(x => x.id === pr.id)) ws.profiles.push(pr); });
-    ws.projects[i] = np; save(); delete models[p.id]; await refreshLinkStatus(); closeModal(); renderTree(); renderTabs(); renderEditor(); loadModel(np, true);
+    checkMocks(np); ws.projects[i] = np; save(); delete models[p.id]; await refreshLinkStatus(); closeModal(); renderTree(); renderTabs(); renderEditor(); loadModel(np, true);
     toast('Reloaded from the folder');
   } catch (e) { toast(e.message, true); }
 }
@@ -2338,7 +2399,7 @@ function reId(p) {
 function mergeImported(res) {
   const added = [];
   for (const { project, profiles } of res.projects) {
-    const p = { requests: [], suites: [], profileId: '', ...project };
+    const p = { requests: [], suites: [], profileId: '', ...project }; checkMocks(p);
     (profiles || []).forEach(pr => { if (!ws.profiles.find(x => x.id === pr.id)) ws.profiles.push(pr); });
     p.workspace = curWs();
     const ex = ws.projects.findIndex(x => x.id === p.id);
@@ -2592,7 +2653,7 @@ function copyCommand(make) {
   navigator.clipboard.writeText(cmd).then(() => toast('Copied: ' + cmd));
 }
 function tabExists(id) {
-  if (id.startsWith('mock:')) return ws.projects.some(p => 'mock:' + p.id === id && inWs(p));
+  if (id.startsWith('mock:')) { const x = findMock(id); return !!x && inWs(x.p); }
   if (id.startsWith('suite:')) { const f = findSuite(id.slice(6)); return !!f && inWs(f.p); }
   const f = id.startsWith('load:') ? loadTarget(id.slice(5)) : findReq(id); return !!f && inWs(f.p);
 }

@@ -138,6 +138,21 @@ func eachPassword(s string, f func(string) string) string {
 	})
 }
 
+// said matches a password, token or key in a text for people: a description such as "User: demo, password: abc".
+var said = regexp.MustCompile(`(?i)([\w-]*(?:` + words + `|passwort|kennwort|token|api[-_ ]?key)[\w-]*["']?[ \t]*(?:[:=]|\bis\b)[ \t]*["']?)([^\s"',;]+)`)
+
+// HideSaid replaces the passwords, tokens and keys that a text for people gives away with (hidden).
+func HideSaid(s string) string {
+	return said.ReplaceAllStringFunc(s, func(m string) string {
+		sub := said.FindStringSubmatch(m)
+		plain := !strings.ContainsAny(sub[1], ":=") && !strings.ContainsAny(sub[2], "0123456789") // "the password is wrong"
+		if Literal(sub[2]) && !plain {
+			return sub[1] + Hidden
+		}
+		return m
+	})
+}
+
 // Hidden stands for a password in a message of the history.
 const Hidden = "(hidden)"
 

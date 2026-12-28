@@ -320,6 +320,16 @@ func TestE2EEditor(t *testing.T) {
 	runUI(t, s, s.Handler(), "editor.js", &hitLog{}, nil)
 }
 
+func freePort(t *testing.T) string {
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	_, port, _ := net.SplitHostPort(l.Addr().String())
+	return port
+}
+
 // Dialogs, deleting and undoing, and the mock tab. See dialogs.js.
 func TestE2EDialogs(t *testing.T) {
 	s, err := New(t.TempDir(), "e2e-token")
@@ -352,7 +362,7 @@ func TestE2EDialogs(t *testing.T) {
 			return
 		}
 		app.ServeHTTP(w, r)
-	}), "dialogs.js", &hitLog{}, map[string]string{"folder": folder})
+	}), "dialogs.js", &hitLog{}, map[string]string{"folder": folder, "port": freePort(t)})
 }
 
 // Importing curl commands and WSDL files, stopping runs, and faults from the history. See interface.js.

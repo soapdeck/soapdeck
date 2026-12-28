@@ -57,15 +57,18 @@ type Project struct {
 	Workspace string `json:"workspace,omitempty"` // id of its workspace ("" = the default one)
 	Source    string `json:"source"`              // the WSDL (path, URL or pasted XML); empty for raw-request projects
 	// SourceReview: an imported project whose Source uses ${variables} and was not approved in the app yet
-	SourceReview bool            `json:"sourceReview,omitempty"`
-	Requests     []SavedRequest  `json:"requests"`
-	Suites       []Suite         `json:"suites"`
-	Mock         json.RawMessage `json:"mock,omitempty"` // mock service settings (see mock.ProjectMock)
+	SourceReview bool              `json:"sourceReview,omitempty"`
+	Requests     []SavedRequest    `json:"requests"`
+	Suites       []Suite           `json:"suites"`
+	Mock         json.RawMessage   `json:"mock,omitempty"`  // mock service settings (see mock.ProjectMock)
+	Mocks        []json.RawMessage `json:"mocks,omitempty"` // more mock services, each with an id and a name
+	Description  string            `json:"description,omitempty"`
 }
 
 type SavedRequest struct {
-	ID   string `json:"id"`
-	Name string `json:"name"`
+	ID          string `json:"id"`
+	Name        string `json:"name"`
+	Description string `json:"description,omitempty"`
 	// ProfileID overrides the project's connection profile for this request: "" = inherit, "-" = none.
 	ProfileID string `json:"profileId,omitempty"`
 	OpKey     string `json:"opKey,omitempty"` // service/port/operation of the WSDL
@@ -92,15 +95,17 @@ type SavedRequest struct {
 }
 
 type Suite struct {
-	ID    string `json:"id"`
-	Name  string `json:"name"`
-	Vars  []KV   `json:"vars"`
-	Cases []Case `json:"cases"`
+	ID          string `json:"id"`
+	Name        string `json:"name"`
+	Description string `json:"description,omitempty"`
+	Vars        []KV   `json:"vars"`
+	Cases       []Case `json:"cases"`
 }
 
 type Case struct {
 	ID             string `json:"id"`
 	Name           string `json:"name"`
+	Description    string `json:"description,omitempty"`
 	Disabled       bool   `json:"disabled"`
 	ContinueOnFail bool   `json:"continueOnFail"`
 	KeepSession    bool   `json:"keepSession"`
@@ -121,20 +126,21 @@ type Extract struct {
 }
 
 type Step struct {
-	TimeoutMs  int         `json:"timeoutMs"`
-	Insert     []Insertion `json:"insert"`
-	ID         string      `json:"id"`
-	Name       string      `json:"name"`
-	Type       string      `json:"type"` // request | delay | set | goto | call | callback | script
-	CaseID     string      `json:"caseId"`
-	Branches   []Branch    `json:"branches"`
-	Disabled   bool        `json:"disabled"`
-	RequestID  string      `json:"requestId"`
-	DelayMs    int         `json:"delayMs"`
-	Set        []KV        `json:"set"`
-	Extract    []Extract   `json:"extract"`
-	Assertions []Assertion `json:"assertions"`       // in addition to the request's own
-	Script     string      `json:"script,omitempty"` // JavaScript of a script step (see docs/scripting.md)
+	TimeoutMs   int         `json:"timeoutMs"`
+	Insert      []Insertion `json:"insert"`
+	ID          string      `json:"id"`
+	Name        string      `json:"name"`
+	Description string      `json:"description,omitempty"`
+	Type        string      `json:"type"` // request | delay | set | goto | call | callback | script
+	CaseID      string      `json:"caseId"`
+	Branches    []Branch    `json:"branches"`
+	Disabled    bool        `json:"disabled"`
+	RequestID   string      `json:"requestId"`
+	DelayMs     int         `json:"delayMs"`
+	Set         []KV        `json:"set"`
+	Extract     []Extract   `json:"extract"`
+	Assertions  []Assertion `json:"assertions"`       // in addition to the request's own
+	Script      string      `json:"script,omitempty"` // JavaScript of a script step (see docs/scripting.md)
 }
 
 type Insertion struct {

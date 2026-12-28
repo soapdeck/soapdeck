@@ -623,6 +623,8 @@ The import warnings list each one. Port them using this table, then enable the s
 | `messageExchange.responseContent` | `response.body` |
 | `messageExchange.responseHeaders['X-Id']` | `response.header('X-Id')` |
 | `messageExchange.timeTaken` | `response.timeMs` |
+| `context.expand('${Properties#orderId}')` (a Properties step) | `vars.orderId` |
+| `return id`, read as `${Make id#result}` | `vars['Make_id_result'] = id` (the import warning gives the name) |
 | `context.expand('${Get order#Response}')` | `responseOf('Get order').body` |
 | `def holder = groovyUtils.getXmlHolder(messageExchange.responseContent); holder['//ns:Total']` | `response.xpath('//*:Total')` |
 | `holder.getNodeValues('//ns:Line/@sku')` | `response.xpathAll('//*:Line/@sku')` |

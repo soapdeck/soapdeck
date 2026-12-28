@@ -512,7 +512,10 @@ func (s *Server) mockStart(w http.ResponseWriter, r *http.Request) {
 		jsonErr(w, 400, "bad mock config")
 		return
 	}
-	id := cfg.ID
+	id := cfg.Project
+	if id == "" {
+		id = cfg.ID
+	}
 	pub := &wsdl.Publisher{}
 	cfg.WSDL = func() (*wsdl.Published, error) { return s.publishWSDL(id, pub) }
 	st, err := s.Mocks.Start(cfg)

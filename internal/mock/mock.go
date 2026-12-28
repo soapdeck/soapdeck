@@ -19,6 +19,7 @@ import (
 	"net/http"
 	"os"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -73,12 +74,15 @@ type Route struct {
 }
 
 type Config struct {
-	ID     string     `json:"id"`
-	Bind   string     `json:"bind"` // default 127.0.0.1
-	Port   int        `json:"port"` // 0 = pick a free port
-	Path   string     `json:"path"` // default "/"
-	TLS    TLSOptions `json:"tls"`
-	Routes []Route    `json:"routes"`
+	ID string `json:"id"`
+	// Project is the id of the project whose WSDL the mock imitates, when ID is not.
+	Project string     `json:"project,omitempty"`
+	Name    string     `json:"name,omitempty"`
+	Bind    string     `json:"bind"` // default 127.0.0.1
+	Port    int        `json:"port"` // 0 = pick a free port
+	Path    string     `json:"path"` // default "/"
+	TLS     TLSOptions `json:"tls"`
+	Routes  []Route    `json:"routes"`
 	// Sign, when Sign.Sign is true, adds WS-Security (timestamp, signature...) to every XML reply.
 	Sign *soapclient.Security `json:"sign,omitempty"`
 	// Decrypt, when Enabled, decrypts incoming WS-Security encrypted requests before routing.
@@ -113,22 +117,28 @@ type Status struct {
 type instance struct {
 	mu     sync.Mutex
 	cfg    Config
-	srv    *http.Server
-	ln     net.Listener
+	on     *listener // nil once stopped
 	status Status
 	log    []LogEntry
 	seq    map[string]int
 }
 
 type Manager struct {
-	mu sync.Mutex
-	m  map[string]*instance
+	starting sync.Mutex // one start or stop at a time
+	mu       sync.Mutex
+	m        map[string]*instance
 }
 
 func NewManager() *Manager { return &Manager{m: map[string]*instance{}} }
 
 // Start launches the mock, or hot-swaps routes if it is already running on the same address/TLS settings.
+// Several mocks can share a port, each with its own path, as SoapUI's do.
 func (mg *Manager) Start(cfg Config) (Status, error) {
+	mg.starting.Lock()
+	defer mg.starting.Unlock()
+	if cfg.Name == "" {
+		cfg.Name = DefaultName
+	}
 	if cfg.Bind == "" {
 		cfg.Bind = "127.0.0.1"
 	}
@@ -142,6 +152,11 @@ func (mg *Manager) Start(cfg Config) (Status, error) {
 	in := mg.m[cfg.ID]
 	mg.mu.Unlock()
 	if in != nil {
+		if l := in.listener(); l != nil && (cfg.Port == 0 || cfg.Port == l.port) && cfg.Bind == l.bind {
+			if err := l.free(cfg.Path, in); err != nil { // it goes on as it was
+				return Status{Error: err.Error()}, err
+			}
+		}
 		in.mu.Lock()
 		same := in.status.Running && in.cfg.Bind == cfg.Bind && (cfg.Port == 0 || cfg.Port == in.cfg.Port) && tlsKey(in.cfg.TLS) == tlsKey(cfg.TLS)
 		if same {
@@ -153,35 +168,147 @@ func (mg *Manager) Start(cfg Config) (Status, error) {
 			return st, nil
 		}
 		in.mu.Unlock()
-		mg.Stop(cfg.ID)
+		mg.stop(cfg.ID)
 	}
 	in = &instance{cfg: cfg, seq: map[string]int{}}
+	if l := mg.listenerAt(cfg.Bind, cfg.Port); l != nil {
+		err := l.free(cfg.Path, in)
+		if err == nil && l.tls != tlsKey(cfg.TLS) {
+			err = fmt.Errorf("port %d is used by the mock service %s, which has other HTTPS settings: give this one another port", l.port, l.name())
+		}
+		if err != nil {
+			return Status{Error: err.Error()}, err
+		}
+		return mg.join(in, l), nil
+	}
 	ln, err := net.Listen("tcp", net.JoinHostPort(strings.Trim(cfg.Bind, "[]"), strconv.Itoa(cfg.Port)))
 	if err != nil {
 		return Status{Error: err.Error()}, err
 	}
-	var tcfg *tls.Config
+	l := &listener{bind: cfg.Bind, port: ln.Addr().(*net.TCPAddr).Port, tls: tlsKey(cfg.TLS)}
 	if cfg.TLS.Enabled {
-		var certPEM string
-		var selfSigned bool
-		tcfg, certPEM, selfSigned, err = buildTLS(cfg.TLS)
+		tcfg, certPEM, selfSigned, err := buildTLS(cfg.TLS)
 		if err != nil {
 			ln.Close()
 			return Status{Error: err.Error()}, err
 		}
-		in.status.SelfSigned, in.status.ServerCertPEM = selfSigned, certPEM
+		l.selfSigned, l.certPEM = selfSigned, certPEM
 		ln = tls.NewListener(ln, tcfg)
 	}
-	port := ln.Addr().(*net.TCPAddr).Port
-	in.cfg.Port = port
-	in.status.Running, in.status.URL = true, address(in.cfg)
-	in.ln = ln
-	in.srv = &http.Server{Handler: in, ReadHeaderTimeout: 15 * time.Second}
-	go in.srv.Serve(ln)
+	st := mg.join(in, l)
+	l.srv = &http.Server{Handler: l, ReadHeaderTimeout: 15 * time.Second}
+	go l.srv.Serve(ln)
+	return st, nil
+}
+
+// join adds a mock to a port and keeps it.
+func (mg *Manager) join(in *instance, l *listener) Status {
+	in.on, in.cfg.Port = l, l.port
+	in.status = Status{Running: true, URL: address(in.cfg), SelfSigned: l.selfSigned, ServerCertPEM: l.certPEM}
+	l.mu.Lock()
+	l.mocks = append(l.mocks, in)
+	l.mu.Unlock()
 	mg.mu.Lock()
-	mg.m[cfg.ID] = in
+	mg.m[in.cfg.ID] = in
 	mg.mu.Unlock()
-	return in.status, nil
+	return in.status
+}
+
+// listenerAt is the open port that a mock wants to use, if another one opened it.
+func (mg *Manager) listenerAt(bind string, port int) *listener {
+	mg.mu.Lock()
+	defer mg.mu.Unlock()
+	for _, in := range mg.m {
+		if l := in.listener(); port != 0 && l != nil && l.port == port && l.bind == bind {
+			return l
+		}
+	}
+	return nil
+}
+
+func (in *instance) listener() *listener {
+	in.mu.Lock()
+	defer in.mu.Unlock()
+	return in.on
+}
+
+func (in *instance) config() Config {
+	in.mu.Lock()
+	defer in.mu.Unlock()
+	return in.cfg
+}
+
+// listener is an open port with the mocks on it.
+type listener struct {
+	bind       string
+	port       int
+	tls        string // see tlsKey
+	srv        *http.Server
+	selfSigned bool
+	certPEM    string
+
+	mu    sync.Mutex
+	mocks []*instance
+}
+
+func (l *listener) all() []*instance {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return append([]*instance{}, l.mocks...)
+}
+
+func (l *listener) name() string {
+	for _, in := range l.all() {
+		return strconv.Quote(in.config().Name)
+	}
+	return ""
+}
+
+// free says whether a mock can have a path on this port.
+func (l *listener) free(path string, in *instance) error {
+	for _, other := range l.all() {
+		if c := other.config(); other != in && c.Path == path {
+			return fmt.Errorf("the mock service %q already answers at %s: give this one another path or port", c.Name, address(c))
+		}
+	}
+	return nil
+}
+
+// leave takes a mock off the port and closes the port after the last one.
+func (l *listener) leave(in *instance) {
+	l.mu.Lock()
+	l.mocks = slices.DeleteFunc(l.mocks, func(x *instance) bool { return x == in })
+	left := len(l.mocks)
+	l.mu.Unlock()
+	if left == 0 {
+		_ = l.srv.Close()
+	}
+}
+
+// ServeHTTP passes a request to the mock with that path, or else to the one that answers at every path.
+func (l *listener) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	mocks := l.all()
+	if len(mocks) == 0 { // the last one was stopped just now
+		http.Error(w, "the mock was stopped", http.StatusServiceUnavailable)
+		return
+	}
+	to, paths := mocks[0], []string{}
+	var every, exact *instance
+	for _, in := range mocks {
+		p := in.config().Path
+		paths = append(paths, p)
+		if p == r.URL.Path {
+			exact = in
+		} else if p == "/" {
+			every = in
+		}
+	}
+	if exact != nil {
+		to = exact
+	} else if every != nil {
+		to = every
+	}
+	to.serve(w, r, paths)
 }
 
 // address is where a client on this computer finds the mock.
@@ -199,6 +326,12 @@ func address(c Config) string {
 func tlsKey(t TLSOptions) string { return fmt.Sprintf("%+v", t) }
 
 func (mg *Manager) Stop(id string) {
+	mg.starting.Lock()
+	defer mg.starting.Unlock()
+	mg.stop(id)
+}
+
+func (mg *Manager) stop(id string) {
 	mg.mu.Lock()
 	in := mg.m[id]
 	mg.mu.Unlock()
@@ -206,11 +339,12 @@ func (mg *Manager) Stop(id string) {
 		return
 	}
 	in.mu.Lock()
-	if in.srv != nil {
-		_ = in.srv.Close()
-	}
-	in.status.Running = false
+	l := in.on
+	in.on, in.status.Running = nil, false
 	in.mu.Unlock()
+	if l != nil {
+		l.leave(in)
+	}
 }
 
 func (mg *Manager) Status(id string) Status {
@@ -337,11 +471,10 @@ func selfSigned() (tls.Certificate, string, error) {
 
 // ---- request handling ----
 
-func (in *instance) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+// serve answers a request. paths are those of all mocks on the port.
+func (in *instance) serve(w http.ResponseWriter, r *http.Request, paths []string) {
 	start := time.Now()
-	in.mu.Lock()
-	cfg := in.cfg
-	in.mu.Unlock()
+	cfg := in.config()
 	body, _ := io.ReadAll(io.LimitReader(r.Body, 32<<20))
 	envelope, parts, multi := soapclient.ParseMultipart(r.Header.Get("Content-Type"), body)
 	if !multi {
@@ -374,7 +507,7 @@ func (in *instance) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if cfg.Path != "/" && r.URL.Path != cfg.Path {
-		finish(404, "text/plain", "no mock at this path; use "+cfg.Path)
+		finish(404, "text/plain", "no mock at this path; use "+strings.Join(paths, " or "))
 		return
 	}
 	if r.Method == http.MethodGet {

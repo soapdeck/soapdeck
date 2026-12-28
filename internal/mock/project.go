@@ -12,14 +12,17 @@ import (
 
 // ProjectMock is a project's mock settings as the UI stores them (project.mock in the workspace).
 type ProjectMock struct {
-	Bind    string                    `json:"bind"`
-	Port    int                       `json:"port"`
-	Path    string                    `json:"path"`
-	PortKey string                    `json:"portKey"` // service/port the mock imitates
-	TLS     TLSOptions                `json:"tls"`
-	Ops     map[string]ProjectOp      `json:"ops"` // by service/port/operation
-	Sign    *mockSign                 `json:"sign,omitempty"`
-	Decrypt *soapclient.DecryptConfig `json:"decrypt,omitempty"`
+	ID          string                    `json:"id,omitempty"` // of those in project.mocks
+	Name        string                    `json:"name,omitempty"`
+	Description string                    `json:"description,omitempty"`
+	Bind        string                    `json:"bind"`
+	Port        int                       `json:"port"`
+	Path        string                    `json:"path"`
+	PortKey     string                    `json:"portKey"` // service/port the mock imitates
+	TLS         TLSOptions                `json:"tls"`
+	Ops         map[string]ProjectOp      `json:"ops"` // by service/port/operation
+	Sign        *mockSign                 `json:"sign,omitempty"`
+	Decrypt     *soapclient.DecryptConfig `json:"decrypt,omitempty"`
 }
 
 type ProjectOp struct {
@@ -33,6 +36,43 @@ type ProjectOp struct {
 type mockSign struct {
 	soapclient.Security
 	Enabled bool `json:"enabled"`
+}
+
+// Service is one of the mock services of a project.
+type Service struct {
+	ID       string // of the running mock
+	Name     string
+	Settings json.RawMessage
+}
+
+// DefaultName is what a mock service without a name is called.
+const DefaultName = "Mock service"
+
+// Services lists the mock services of a project: its own one (project.mock), which every project with a WSDL has, and
+// those the user added (project.mocks). The window gives them the same ids.
+func Services(projectID string, own json.RawMessage, more []json.RawMessage) ([]Service, error) {
+	out, ids := []Service{{ID: projectID, Settings: own}}, map[string]bool{}
+	for i, raw := range more {
+		out = append(out, Service{ID: fmt.Sprintf("%s/%d", projectID, i+1), Settings: raw})
+	}
+	for i := range out {
+		var x struct {
+			ID   string `json:"id"`
+			Name string `json:"name"`
+		}
+		if s := out[i].Settings; len(s) > 0 && string(s) != "null" {
+			if err := json.Unmarshal(s, &x); err != nil {
+				return nil, fmt.Errorf("mock settings: %w", err)
+			}
+		}
+		if out[i].Name = x.Name; x.Name == "" {
+			out[i].Name = DefaultName
+		}
+		if i > 0 && x.ID != "" && !ids[x.ID] {
+			out[i].ID, ids[x.ID] = projectID+"/"+x.ID, true
+		}
+	}
+	return out, nil
 }
 
 // FromProject builds the mock configuration the UI would start, from the stored settings and the loaded WSDL;
@@ -65,7 +105,7 @@ func FromProject(id string, raw json.RawMessage, d *wsdl.Definitions) (Config, e
 	if port == nil {
 		return Config{}, fmt.Errorf("port %q not found in the WSDL (has %s)", pm.PortKey, strings.Join(keys, ", "))
 	}
-	cfg := Config{ID: id, Bind: pm.Bind, Port: pm.Port, Path: pm.Path, TLS: pm.TLS}
+	cfg := Config{ID: id, Name: pm.Name, Bind: pm.Bind, Port: pm.Port, Path: pm.Path, TLS: pm.TLS}
 	for _, op := range port.Operations {
 		key := pm.PortKey + "/" + op.Name
 		st, ok := pm.Ops[key]

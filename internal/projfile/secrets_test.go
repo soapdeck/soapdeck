@@ -62,3 +62,38 @@ func TestSecretsOutsidePasswordFieldsStayOut(t *testing.T) {
 func jsonText(s string) string {
 	return strings.NewReplacer(`\u003c`, "<", `\u003e`, ">", `\u0026`, "&").Replace(s)
 }
+
+// A description is for people, so it stays as it is, but whoever shares the project should know what is in it.
+func TestPasswordsInDescriptionsAreReported(t *testing.T) {
+	for text, reported := range map[string]bool{"User: demo, password: abc123": true, "The api key is k-12345": true, "Passwort=geheim": true, "token: ${token}": false, "Checks the login": false, "Password reset for a customer": false, "Fails when the password is wrong": false, "Das Passwort: ${pw}": false} {
+		m := Build(map[string]any{"id": "p", "name": "P", "suites": []any{map[string]any{"id": "s", "name": "Login", "description": text}}}, nil)
+		left := strings.Join(m.LeftIn(), "\n")
+		if strings.Contains(left, "The description of “Login”") != reported {
+			t.Errorf("%q: %q", text, left)
+		}
+		if !strings.Contains(string(marshal(m)), text) {
+			t.Errorf("%q was changed", text)
+		}
+	}
+}
+
+// More mock services are written and read like the first one, without their secrets.
+func TestMoreMockServicesInAProjectFile(t *testing.T) {
+	p := object(t, `{"id":"p","name":"P","requests":[],"mocks":[{"id":"m","name":"Two","description":"d","path":"/b","tls":{"enabled":true,"keyPassword":"key-SECRET"}}]}`)
+	dir := t.TempDir()
+	if err := WriteDir(dir, Build(p, nil)); err != nil {
+		t.Fatal(err)
+	}
+	back, err := Read(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := back.Project["mocks"].([]any)[0].(map[string]any)
+	if m["name"] != "Two" || m["path"] != "/b" || m["description"] != "d" || strings.Contains(string(marshal(back)), "SECRET") {
+		t.Errorf("%v", m)
+	}
+	RestoreSecrets(back.Project, p)
+	if m["tls"].(map[string]any)["keyPassword"] != "key-SECRET" {
+		t.Errorf("not restored: %v", m)
+	}
+}
