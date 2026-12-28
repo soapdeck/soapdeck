@@ -237,7 +237,7 @@ func Build(project map[string]any, profiles []map[string]any) *Manifest {
 }
 
 // LeftIn names the places in a project that look like they hold a secret, but where taking it out would change what the
-// project does: data tables and the messages of the service itself.
+// project does: data tables, descriptions and the messages of the service itself.
 func (m *Manifest) LeftIn() []string {
 	var out []string
 	var walk func(v any, name string)
@@ -252,6 +252,9 @@ func (m *Manifest) LeftIn() []string {
 			}
 			if secrets.Holds("body", str(t, "body")) {
 				out = append(out, fmt.Sprintf("The message of “%s” seems to hold a password or token. Use a ${variable} to keep it out of the file.", name))
+			}
+			if d := str(t, "description"); secrets.HideSaid(d) != d {
+				out = append(out, fmt.Sprintf("The description of “%s” seems to hold a password or token.", name))
 			}
 			for _, k := range sortedKeys(t) {
 				walk(t[k], name)

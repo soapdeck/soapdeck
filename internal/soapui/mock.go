@@ -1,9 +1,11 @@
 package soapui
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -62,38 +64,79 @@ func resolveOps(g *group, ports map[string][]string) {
 	}
 }
 
-// mockService converts a SoapUI mock service into the project's mock settings.
-func (im *importer) mockService(ms *etree.Element, g *group, ports map[string][]string) {
-	name := attr(ms, "name")
-	where := "mock service " + strconv.Quote(name)
-	if g.m.Project["mock"] != nil {
-		im.warnf("%s not imported: a SoapDeck project has one mock service and %q already has one", where, g.m.Project["name"])
-		return
+// mockServices converts a SoapUI mock service. SoapDeck's imitate one port of a WSDL, so one that mixes them becomes several.
+func (im *importer) mockServices(ms *etree.Element, byIface map[string]*group, ports map[*group]map[string][]string) {
+	type part struct {
+		g   *group
+		key string // service/port
+		ops []*etree.Element
 	}
-	mock := map[string]any{"bind": "127.0.0.1", "port": 0, "path": "/", "portKey": "", "tls": map[string]any{"enabled": false, "requireClientCert": false}, "ops": map[string]any{}}
+	var parts []*part
+	name := attr(ms, "name")
+	uncached, found := false, false
+	for _, mo := range kids(ms, "mockOperation") {
+		iface, op := attr(mo, "interface"), attr(mo, "operation")
+		g := byIface[iface]
+		if g == nil {
+			im.warnf("mock service %q: operation %s belongs to %q, which is not an imported interface: skipped", name, op, iface)
+			continue
+		}
+		found = true
+		keys := ports[g][iface]
+		if ports[g] == nil {
+			uncached = true
+			continue
+		} else if len(keys) == 0 {
+			im.warnf("mock service %q: operation %s of %s not found in the WSDL: skipped", name, op, iface)
+			continue
+		}
+		var p *part
+		for _, x := range parts {
+			if x.g == g && x.key == keys[0] {
+				p = x
+			}
+		}
+		if p == nil {
+			p = &part{g: g, key: keys[0]}
+			parts = append(parts, p)
+		}
+		p.ops = append(p.ops, mo)
+	}
+	if !found {
+		im.warnf("mock service %q has no operation of an imported interface: skipped", name)
+	} else if uncached {
+		im.warnf("mock service %q not imported completely: a WSDL of it is not cached in the SoapUI project; create it on the Mock tab", name)
+	}
+	path := attr(ms, "path")
+	if !strings.HasPrefix(path, "/") {
+		path = "/" + path
+	}
+	for i, p := range parts {
+		n, at := name, path
+		if i > 0 {
+			_, port, _ := strings.Cut(p.key, "/")
+			n, at = name+" "+port, strings.TrimRight(path, "/")+"/"+port
+			im.warnf("mock service %q answers for more than one binding: the operations of %s are now in the mock service %q, at the path %s", name, port, n, at)
+		}
+		im.mockService(ms, p.ops, p.g, n, p.key, at)
+	}
+}
+
+// mockService makes a mock service of the project from the operations of a SoapUI one that are for the same port.
+func (im *importer) mockService(ms *etree.Element, operations []*etree.Element, g *group, name, portKey, path string) {
+	where := "mock service " + strconv.Quote(name)
+	mock := map[string]any{"name": name, "bind": "127.0.0.1", "port": 0, "path": path, "portKey": portKey, "tls": map[string]any{"enabled": false, "requireClientCert": false}, "ops": map[string]any{}}
+	im.describe(mock, ms)
 	if p, err := strconv.Atoi(attr(ms, "port")); err == nil {
 		mock["port"] = p
-	}
-	if p := attr(ms, "path"); p != "" {
-		mock["path"] = p
 	}
 	if attr(ms, "bindToHostOnly") == "false" || attr(ms, "host") == "0.0.0.0" {
 		im.warnf("%s listened on all interfaces in SoapUI: SoapDeck binds it to 127.0.0.1 until you change Bind on the Mock tab", where)
 	}
 	ops := mock["ops"].(map[string]any)
-	for _, mo := range kids(ms, "mockOperation") {
-		iface, opName := attr(mo, "interface"), attr(mo, "operation")
-		keys := ports[iface]
-		if len(keys) == 0 {
-			im.warnf("%s: operation %s of %s not found in the WSDL: skipped", where, opName, iface)
-			continue
-		}
-		if mock["portKey"] == "" {
-			mock["portKey"] = keys[0]
-		} else if mock["portKey"] != keys[0] {
-			im.warnf("%s mixes bindings (%s): SoapDeck mocks one port, so %s was skipped", where, iface, opName)
-			continue
-		}
+	var scripted, scriptValues []string // the operations with a Groovy dispatch script, and what the scripts set
+	for _, mo := range operations {
+		opName := attr(mo, "operation")
 		owhere := where + " › " + opName
 		type resp struct {
 			m    map[string]any
@@ -182,10 +225,12 @@ func (im *importer) mockService(ms *etree.Element, g *group, ports map[string][]
 					}
 				}
 			} else {
-				im.warnf("%s: %s dispatch needs translation to JavaScript on the Mock tab; using the default response", owhere, style)
+				scripted = append(scripted, opName)
 				for _, r := range rs {
 					for _, v := range reScriptValue.FindAllString(r.m["body"].(string), -1) {
-						im.warnf("%s: the script sets %s for its responses, which SoapDeck scripts cannot do: put the text in the responses", owhere, v)
+						if !slices.Contains(scriptValues, v) {
+							scriptValues = append(scriptValues, v)
+						}
 					}
 				}
 			}
@@ -206,17 +251,34 @@ func (im *importer) mockService(ms *etree.Element, g *group, ports map[string][]
 				}
 			}
 		}
-		ops[keys[0]+"/"+opName] = map[string]any{"dispatch": dispatch, "expression": expression, "defaultResponse": text(mo, "defaultResponse"), "responses": ordered}
+		ops[portKey+"/"+opName] = map[string]any{"dispatch": dispatch, "expression": expression, "defaultResponse": text(mo, "defaultResponse"), "responses": ordered}
 	}
-	if mock["portKey"] != "" {
+	if len(scripted) > 0 {
+		im.warnf("%s: the dispatch scripts of %s need translation to JavaScript on the Mock tab; until then the default responses answer", where, strings.Join(scripted, ", "))
+	}
+	if len(scriptValues) > 0 {
+		im.warnf("%s: the scripts set %s for the responses, which SoapDeck scripts cannot do: put the text in the responses", where, strings.Join(scriptValues, ", "))
+	}
+	if g.m.Project["mock"] == nil {
 		g.m.Project["mock"] = mock
+		return
 	}
+	mock["id"] = newID()
+	more, _ := g.m.Project["mocks"].([]any)
+	taken := map[string]bool{g.m.Project["mock"].(map[string]any)["name"].(string): true}
+	for _, m := range more {
+		taken[m.(map[string]any)["name"].(string)] = true
+	}
+	for i := 2; taken[mock["name"].(string)]; i++ {
+		mock["name"] = fmt.Sprintf("%s (%d)", name, i)
+	}
+	g.m.Project["mocks"] = append(more, mock)
 }
 
 var reScriptValue = regexp.MustCompile(`\$\{[^#}=$.]+\}`)
 
 // mockStepService rewrites a Mock Response test step as a one-operation mock service.
-func mockStepService(name string, cfg *etree.Element) *etree.Element {
+func mockStepService(name, response string, cfg *etree.Element) *etree.Element {
 	ms := etree.NewElement("mockService")
 	ms.CreateAttr("name", name)
 	ms.CreateAttr("port", text(cfg, "port"))
@@ -227,10 +289,40 @@ func mockStepService(name string, cfg *etree.Element) *etree.Element {
 	mo.CreateElement("dispatchStyle").SetText("SEQUENCE")
 	for _, re := range kids(cfg, "response") {
 		c := re.Copy()
-		if attr(c, "name") == "" {
-			c.CreateAttr("name", name)
-		}
+		c.CreateAttr("name", response) // SoapUI calls them all "Response"
 		mo.AddChild(c)
 	}
 	return ms
+}
+
+// mergeMockSteps makes one mock service of the Mock Response steps that waited at the same address. In SoapUI they take
+// turns there, so the mock service gives their responses in the same order.
+func mergeMockSteps(steps []*etree.Element) []*etree.Element {
+	var out []*etree.Element
+	at := map[[3]string]*etree.Element{}
+	for _, ms := range steps {
+		mo := kid(ms, "mockOperation")
+		key := [3]string{attr(ms, "port"), attr(ms, "path"), attr(mo, "interface")}
+		first := at[key]
+		if first == nil {
+			at[key] = ms
+			out = append(out, ms)
+			continue
+		}
+		first.CreateAttr("name", "Mock Response steps")
+		var same *etree.Element
+		for _, x := range kids(first, "mockOperation") {
+			if attr(x, "operation") == attr(mo, "operation") {
+				same = x
+			}
+		}
+		if same == nil {
+			first.AddChild(mo)
+			continue
+		}
+		for _, re := range kids(mo, "response") {
+			same.AddChild(re)
+		}
+	}
+	return out
 }

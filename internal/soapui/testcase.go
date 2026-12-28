@@ -83,6 +83,7 @@ func (im *importer) testCase(tc *etree.Element, byIface map[string]*group) map[s
 	if ms, err := strconv.Atoi(attr(tc, "timeout")); err == nil && ms > 0 {
 		c["timeoutMs"] = ms
 	}
+	im.describe(c, tc)
 	for _, x := range [][3]string{{"setupScript", "setupScript", "setup"}, {"teardownScript", "tearDownScript", "teardown"}} {
 		if code := rawText(tc, x[1]); strings.TrimSpace(code) != "" {
 			im.warnf("test case %q has a Groovy %s script: imported as a comment; rewrite it in JavaScript (see docs/scripting.md)", attr(tc, "name"), x[2])
@@ -152,6 +153,7 @@ func (im *importer) testCase(tc *etree.Element, byIface map[string]*group) map[s
 		where := fmt.Sprintf("test step %q in %q", name, attr(tc, "name"))
 		cfg := kid(st, "config")
 		step := map[string]any{"id": newID(), "name": name, "disabled": attr(st, "disabled") == "true"}
+		im.describe(step, st)
 		switch {
 		case attr(st, "type") == "request":
 			ifName, opName := text(cfg, "interface"), text(cfg, "operation")
@@ -220,7 +222,7 @@ func (im *importer) testCase(tc *etree.Element, byIface map[string]*group) map[s
 			// SoapUI waits for one call here, at an address of its own choice. SoapDeck has another address for each run, so the
 			// step is off until the message says so. The answer it gives fits the mock service.
 			im.warnf("%s waits for an incoming call: imported as a Wait for callback step that is off; have the service call ${callbackUrl} and turn it on. Its response was put on the project's Mock tab", where)
-			im.mockSteps = append(im.mockSteps, mockStepService(name, cfg))
+			im.mockSteps = append(im.mockSteps, mockStepService(name, attr(tc, "name")+" › "+name, cfg))
 			step["type"], step["disabled"] = "callback", true
 			if ms, err := strconv.Atoi(text(cfg, "timeout")); err == nil && ms > 0 {
 				step["timeoutMs"] = ms
@@ -235,7 +237,12 @@ func (im *importer) testCase(tc *etree.Element, byIface map[string]*group) map[s
 			}
 			step["assertions"], step["extract"] = checks, []any{}
 		default:
-			im.warnf("%s (type %s) has no SoapDeck equivalent: skipped", where, attr(st, "type"))
+			if text, _ := step["description"].(string); text != "" { // a manual step is nothing but this
+				addDescription(c, fmt.Sprintf("Step %q, which SoapDeck does not have: %s", name, text))
+				im.warnf("%s (type %s) has no SoapDeck equivalent: skipped. What it says is in the description of the test case", where, attr(st, "type"))
+			} else {
+				im.warnf("%s (type %s) has no SoapDeck equivalent: skipped", where, attr(st, "type"))
+			}
 			gone = append(gone, name)
 			continue
 		}

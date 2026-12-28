@@ -72,8 +72,8 @@ func fixture(t *testing.T) (dir string, soap *httptest.Server, got *[]string) {
 	}
 	wsdlPath, _ := filepath.Abs("../../testdata/calc.wsdl")
 	ws := map[string]any{
-		"projects": []any{map[string]any{"id": "p1", "name": "Calc", "source": wsdlPath, "profileId": "",
-			"requests": []any{map[string]any{"id": "r1", "name": "Add", "opKey": "CalcService/CalcSoap/Add", "endpoint": "${base}/calc", "soapVersion": "1.1",
+		"projects": []any{map[string]any{"id": "p1", "name": "Calc", "description": "Adds numbers. User demo, password: typed-by-hand", "source": wsdlPath, "profileId": "",
+			"requests": []any{map[string]any{"id": "r1", "name": "Add", "description": "Uses hidden-value and top-secret for ${a}", "opKey": "CalcService/CalcSoap/Add", "endpoint": "${base}/calc", "soapVersion": "1.1",
 				"action": "http://example.com/calc/Add", "body": "<s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\"><s:Body><Add><a>${a}</a></Add></s:Body></s:Envelope>",
 				"auth":       map[string]any{"type": "basic", "username": "u", "password": "top-secret"},
 				"assertions": []any{map[string]any{"type": "xpath", "value": "//result = 42"}}}},
@@ -297,5 +297,26 @@ func TestUnreviewedSourceIsNotLoaded(t *testing.T) {
 	start([]any{project(false)}, folder).call("list_operations", map[string]any{"project": "Imported"})
 	if wsdlHits != 1 {
 		t.Fatalf("approved address requested %d times", wsdlHits)
+	}
+}
+
+func TestDescriptionsWithoutTheirSecrets(t *testing.T) {
+	dir, _, _ := fixture(t)
+	s, err := New(Config{DataDir: dir, Version: "test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	c := &session{t: t, s: s}
+	for tool, want := range map[string]string{"list_projects": "Adds numbers. User demo, password: (hidden)", "list_requests": "Uses ${apiKey} and (hidden) for ${a}", "get_request": "Uses ${apiKey} and (hidden) for ${a}"} {
+		args := map[string]any{"project": "Calc", "request": "Add"}
+		if tool == "list_projects" {
+			args = nil
+		} else if tool == "list_requests" {
+			delete(args, "request")
+		}
+		if out, isErr := c.call(tool, args); isErr || !strings.Contains(out, want) || strings.Contains(out, "typed-by-hand") {
+			t.Errorf("%s: %s", tool, out)
+		}
 	}
 }

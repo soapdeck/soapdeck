@@ -104,8 +104,11 @@ func TestRealProjects(t *testing.T) {
 				if len(miss) > 0 {
 					t.Errorf("%s: requests without a matching operation:\n  %s\n  WSDL has: %v", m.Project["name"], strings.Join(miss, "\n  "), keysB(ops))
 				}
-				if back.Project["mock"] != nil {
-					checkMock(t, back.Project["mock"], d)
+				more, _ := back.Project["mocks"].([]any)
+				for _, x := range append([]any{back.Project["mock"]}, more...) {
+					if x != nil {
+						checkMock(t, x, d)
+					}
 				}
 				t.Logf("%s: %d requests, %d operations, %d suites", m.Project["name"], len(reqs), len(ops), lenAny(back.Project["suites"]))
 			}

@@ -256,7 +256,7 @@ func TestRequestOptionsAreImported(t *testing.T) {
 		}
 	}
 	joined := strings.Join(res.Warnings, "\n")
-	for _, w := range []string{"Sign it", "client.jks", "euc-jp", "description"} {
+	for _, w := range []string{"Sign it", "client.jks", "euc-jp"} {
 		if !strings.Contains(joined, w) {
 			t.Errorf("no warning about %s in:\n%s", w, joined)
 		}

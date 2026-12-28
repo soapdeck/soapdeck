@@ -81,9 +81,11 @@ Change the assertion to `43` and send again. HTTP still says 200, but the XPath 
 
 **Without a WSDL.** Click **Raw request** and paste a SOAP envelope or a curl command into **Import**. Commands copied from a browser's developer tools work too, for bash, cmd and PowerShell. Check the endpoint, SOAP version and action, then click **Create**.
 
-**From SoapUI.** Click **Import project** in the Add WSDL dialog or on the welcome screen, and select a `*-soapui-project.xml` file. Requests, test suites, mocks and environments come across. Read the import warnings: Groovy scripts arrive as disabled JavaScript steps with the Groovy in a comment, ready to port with the [scripting guide](scripting.md#moving-from-soapui-groovy).
+**From SoapUI.** Click **Import project** in the Add WSDL dialog or on the welcome screen, and select a `*-soapui-project.xml` file. Requests, test suites, mocks, descriptions and environments come across. Read the import warnings: Groovy scripts arrive as disabled JavaScript steps with the Groovy in a comment, ready to port with the [scripting guide](scripting.md#moving-from-soapui-groovy).
 
 **Projects from other people.** If an imported project's WSDL address contains `${variables}`, SoapDeck does not load it until you agree, because loading sends the variable values to that address. Click **Reload WSDL** on the project to see every server the values would go to and decide. SoapDeck asks again if a reload from the folder changes the address. It does not follow symbolic links inside project folders. Before you click **Send**, check the endpoint, the variables and any attachment paths.
+
+**Descriptions** say what something is for. Requests and mock services have a **Description** tab, and test suites, cases and steps a **Description** line that opens. For a project it is in **Edit project**. The tree shows them when you hover over a name. They are saved in the project file, so don't put passwords there.
 
 **Workspaces** keep unrelated projects apart, for example one per customer. Click the grid button beside the workspace selector to create, rename or delete them, or to move a project between them. If a project seems to be missing, check which workspace is selected.
 
@@ -263,7 +265,9 @@ Responses can use placeholders: `${req.Name}` copies the text of element `Name` 
 
 The **Security** tab next to the response editor configures HTTPS (with a self-signed certificate unless you supply one), requiring client certificates, signing responses, and decrypting or encrypting messages. These settings apply to every operation of the mock.
 
-To run a mock without the window, for example in CI, use `soapdeck mock -project ./calculator-soapdeck`.
+**More than one.** Hover over **Mock service** in the tree and click **+** to add another one to the project, for example a second port of the WSDL, or a copy of the service that only answers with faults. Each has its own name, address, responses and log. They can share a port if each has its own path. A mock service with the path `/` gets every request on its port that no other one has the path for.
+
+To run the mock services of a project without the window, for example in CI, use `soapdeck mock -project ./calculator-soapdeck`. Add `-mock "Backup"` to run only the one with that name. You need it to set `-port` or `-path` when the project has more than one.
 
 ## HTTP monitor
 

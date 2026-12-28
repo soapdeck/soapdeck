@@ -101,6 +101,8 @@ type importer struct {
 	steps                 map[string]*stepRef
 	madeVars              map[string]bool // variables made for values of a response
 	reads                 int             // how often a value of a response was read
+
+	described map[*etree.Element]bool // the descriptions that were imported
 }
 
 type caseRequest struct {
@@ -169,7 +171,7 @@ func Convert(data []byte) (*Result, error) {
 	if kid(root, "encryptedContent") != nil {
 		return nil, errors.New("this SoapUI project is password-protected: remove the project password in SoapUI, save, and import again")
 	}
-	im := &importer{warn: map[string]bool{}, names: map[string]bool{}, logins: map[string]*etree.Element{}, project: scope{}}
+	im := &importer{described: map[*etree.Element]bool{}, warn: map[string]bool{}, names: map[string]bool{}, logins: map[string]*etree.Element{}, project: scope{}}
 	im.declare(im.project, propertyNames(root), "project", "the project")
 	for _, p := range root.FindElements("//properties/property") {
 		im.names[text(p, "name")] = true
@@ -270,6 +272,7 @@ func Convert(data []byte) (*Result, error) {
 			reqs = append(reqs, im.pendingReqs...)
 			im.pendingReqs = nil
 		}
+		im.describe(suite, ts)
 		im.suite, im.tcase, im.steps, im.callees, im.lifted = nil, nil, nil, nil, nil
 		owner := ownerOf(reqs)
 		var strangers []string
@@ -313,27 +316,17 @@ func Convert(data []byte) (*Result, error) {
 		ports[g] = portsByBinding(g)
 		resolveOps(g, ports[g])
 	}
-	for _, ms := range append(kids(root, "mockService"), im.mockSteps...) {
-		var g *group
-		for _, mo := range kids(ms, "mockOperation") {
-			if g = byIface[attr(mo, "interface")]; g != nil {
-				break
-			}
-		}
-		switch {
-		case g == nil:
-			im.warnf("mock service %q has no operation of an imported interface: skipped", attr(ms, "name"))
-		case ports[g] == nil:
-			im.warnf("mock service %q not imported: its WSDL is not cached in the SoapUI project; create it on the Mock tab", attr(ms, "name"))
-		default:
-			im.mockService(ms, g, ports[g])
-		}
+	for _, ms := range append(kids(root, "mockService"), mergeMockSteps(im.mockSteps)...) {
+		im.mockServices(ms, byIface, ports)
 	}
 	if n := len(kids(root, "restMockService")); n > 0 {
 		im.warnf("%d REST mock service(s) skipped: SoapDeck is for SOAP", n)
 	}
 	if wss := kid(root, "wssContainer"); wss != nil && len(wss.ChildElements()) > 0 {
 		im.warnf("project-level WS-Security configurations (keystores, outgoing/incoming WSS) are not imported: set signing and encryption on each request's Security tab")
+	}
+	for _, g := range groups {
+		im.describe(g.m.Project, root)
 	}
 	im.descriptions(root)
 	if props := im.properties(root, "the project", im.project); len(props) > 0 {
@@ -370,6 +363,7 @@ func (im *importer) request(call *etree.Element, in *iface, op, action, name str
 		"assertions": []any{},
 		"opHint":     map[string]any{"binding": in.name, "operation": op},
 	}
+	im.describe(r, call)
 	for _, s := range kids(kid(call, "settings"), "setting") {
 		if strings.HasSuffix(attr(s, "id"), "@request-headers") {
 			r["headers"] = im.headers(s.Text(), where)
@@ -653,15 +647,32 @@ func (im *importer) addressingCheck(cfg *etree.Element, where string) {
 	}
 }
 
+// describe gives a part of the project the description that it had in SoapUI.
+func (im *importer) describe(part map[string]any, e *etree.Element) {
+	if d := kid(e, "description"); d != nil {
+		im.described[d] = true
+		addDescription(part, strings.TrimSpace(d.Text()))
+	}
+}
+
+func addDescription(part map[string]any, text string) {
+	if was, _ := part["description"].(string); was != "" && text != "" {
+		text = was + "\n\n" + text
+	}
+	if text != "" {
+		part["description"] = text
+	}
+}
+
 // descriptions says how many of them stay behind.
 func (im *importer) descriptions(root *etree.Element) {
 	n := 0
 	for _, d := range root.FindElements("//description") {
-		if strings.TrimSpace(d.Text()) != "" {
+		if strings.TrimSpace(d.Text()) != "" && !im.described[d] {
 			n++
 		}
 	}
 	if n > 0 {
-		im.warnf("%d description(s) of requests, test cases and steps are not imported: SoapDeck has no place for them", n)
+		im.warnf("%d description(s) are not imported: they belong to parts that SoapDeck does not have, or has without a description", n)
 	}
 }

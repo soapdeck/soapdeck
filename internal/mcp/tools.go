@@ -17,6 +17,7 @@ import (
 	"github.com/soapdeck/soapdeck/internal/codegen"
 	"github.com/soapdeck/soapdeck/internal/jsonx"
 	"github.com/soapdeck/soapdeck/internal/projfile"
+	"github.com/soapdeck/soapdeck/internal/secrets"
 	"github.com/soapdeck/soapdeck/internal/soapclient"
 	"github.com/soapdeck/soapdeck/internal/store"
 	"github.com/soapdeck/soapdeck/internal/suite"
@@ -66,7 +67,7 @@ func (s *Server) allTools() []*tool {
 			Description: "An operation's SOAPAction, SOAP version, endpoint, documentation, a sample request envelope to fill in, a sample response, and the saved requests that use it.",
 			InputSchema: obj([]string{"project", "operation"}, map[string]any{"project": pProject, "operation": strP("Operation name"), "port": strP("Port name, when several ports have the operation")}), run: s.describeOperation},
 		{Name: "list_requests", Title: "List saved requests", Annotations: ro,
-			Description: "Saved requests of a project: name, id, operation, endpoint, SOAP version, auth and WS-Security in use (no secrets), assertions.",
+			Description: "Saved requests of a project: name, id, description, operation, endpoint, SOAP version, auth and WS-Security in use (no secrets), assertions.",
 			InputSchema: obj([]string{"project"}, map[string]any{"project": pProject}), run: s.listRequests},
 		{Name: "get_request", Title: "Get a saved request", Annotations: ro,
 			Description: "A saved request's envelope, headers and settings. Secrets are left out; ${variables} stay as written.",
@@ -319,6 +320,7 @@ func (s *Server) listProjects(ctx context.Context, a map[string]any) (any, error
 		Folder      string   `json:"folder,omitempty"`
 		Requests    int      `json:"requests"`
 		Suites      []string `json:"suites,omitempty"`
+		Description string   `json:"description,omitempty"`
 		WithoutWSDL bool     `json:"withoutWsdl,omitempty"`
 	}
 	ps := []proj{}
@@ -328,7 +330,7 @@ func (s *Server) listProjects(ctx context.Context, a map[string]any) (any, error
 		if wsdl.IsText(src) {
 			src = "(pasted WSDL)"
 		}
-		x := proj{ID: p.ID, Name: p.Name, Workspace: v.ws.WorkspaceName(p), WSDL: v.redact.text(src), Folder: file, Requests: len(p.Requests), WithoutWSDL: raw}
+		x := proj{ID: p.ID, Name: p.Name, Workspace: v.ws.WorkspaceName(p), WSDL: v.redact.text(src), Folder: file, Requests: len(p.Requests), WithoutWSDL: raw, Description: v.description(p.Description)}
 		if pr := v.profile(p.ProfileID); pr != nil && p.ProfileID != "" {
 			x.Profile = pr.Name
 		}
@@ -570,6 +572,14 @@ func secSummary(r *suite.SavedRequest) []string {
 	return out
 }
 
+// description is what people wrote about a part of a project, without the passwords they put there.
+func (v *view) description(s string) string {
+	if len(s) > 4000 {
+		s = strings.ToValidUTF8(s[:4000], "") + "…"
+	}
+	return secrets.HideSaid(v.redact.text(s))
+}
+
 func (s *Server) listRequests(ctx context.Context, a map[string]any) (any, error) {
 	v, err := s.load()
 	if err != nil {
@@ -582,8 +592,12 @@ func (s *Server) listRequests(ctx context.Context, a map[string]any) (any, error
 	var out []map[string]any
 	for i := range p.Requests {
 		r := &p.Requests[i]
-		out = append(out, map[string]any{"name": r.Name, "id": r.ID, "operation": v.opKey(p, r), "endpoint": v.redact.text(r.Endpoint),
-			"soapVersion": r.SOAPVersion, "security": secSummary(r), "assertions": len(r.Assertions)})
+		x := map[string]any{"name": r.Name, "id": r.ID, "operation": v.opKey(p, r), "endpoint": v.redact.text(r.Endpoint),
+			"soapVersion": r.SOAPVersion, "security": secSummary(r), "assertions": len(r.Assertions)}
+		if d := v.description(r.Description); d != "" {
+			x["description"] = d
+		}
+		out = append(out, x)
 	}
 	return out, nil
 }
@@ -609,7 +623,7 @@ func (s *Server) getRequest(ctx context.Context, a map[string]any) (any, error) 
 	for i := range checks {
 		checks[i].Value, checks[i].Expected = v.redact.text(checks[i].Value), v.redact.text(checks[i].Expected)
 	}
-	return map[string]any{"name": r.Name, "id": r.ID, "operation": v.opKey(p, r), "endpoint": v.redact.text(r.Endpoint), "soapAction": v.redact.text(r.Action),
+	return map[string]any{"name": r.Name, "id": r.ID, "description": v.description(r.Description), "operation": v.opKey(p, r), "endpoint": v.redact.text(r.Endpoint), "soapAction": v.redact.text(r.Action),
 		"soapVersion": r.SOAPVersion, "headers": headers, "security": secSummary(r), "assertions": checks, "body": scrubXML(v.redact.text(r.Body))}, nil
 }
 
